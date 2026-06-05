@@ -46,6 +46,16 @@ SMOOTHING_WINDOW = 15        # Convolution moving average kernel size for curve 
 MIN_REQUIRED_DURATION = 1.0  # Absolute floor for clip duration to prevent analytical failure
 UI_WIDTH = 80                # Fixed layout bounding width for terminal rendering
 
+# --- CALIBRATED DIAGNOSTIC THRESHOLDS (dBFS RELATIVE DELTAS) ---
+# For Rumble: (Sub-Bass Energy) - (Vocal Core Energy). 
+# A normal voice has quiet sub-bass (e.g., -40dB sub-bass vs -20dB core = -20dB delta).
+# If sub-bass approaches or overpowers the voice, the delta climbs toward 0dB or higher.
+RUMBLE_THRESHOLD_DELTA = -5.0  # Triggers if sub-bass gets within 5dB of or louder than the vocal core
+
+# For Muffle: (Vocal Core Energy) - (Presence Energy).
+# If the clarity/presence pocket drops significantly below the meat of the voice, it sounds muddy.
+MUFFLE_THRESHOLD_DELTA = 25.0  # Triggers if clarity pocket is more than 25dB quieter than the core
+
 TARGET_PROFILES = {
     "podcast": [
         (20, -24.0), (100, -2.0), (150, 1.5), (500, -2.0), 
@@ -149,9 +159,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     file_path = INPUT_DIR / chosen_file
     
-    # ────────────────────────────────────────────────────────────────────────
-    # --- HARDENED INGESTION & CODEC EXCEPTION BOUNDARY ---
-    # ────────────────────────────────────────────────────────────────────────
     try:
         with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
             total_duration = librosa.get_duration(path=str(file_path))
@@ -159,12 +166,10 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
             if total_duration < MIN_REQUIRED_DURATION:
                 raise ValueError(f"Track length ({total_duration:.2f}s) is below analytical floor ({MIN_REQUIRED_DURATION}s).")
             
-            # Non-destructive structural morphology probe
             probe_clip, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.1)
             is_stereo = probe_clip.ndim > 1 and probe_clip.shape[0] > 1
             
             if total_duration > 90:
-                # Named unique variable to clear up namespace shadow bugs
                 timeline_slice_anchors = np.linspace(0, total_duration - 9, num=10)
                 segments = []
                 for start_time in timeline_slice_anchors:
@@ -192,11 +197,8 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
     clipping_pct = (clipping_samples / len(audio_data)) * 100
 
-    # ────────────────────────────────────────────────────────────────────────
-    # --- SPECTRAL ANALYSIS & TYPED INTERVALLIC MAPPING ---
-    # ────────────────────────────────────────────────────────────────────────
+    # --- SPECTRAL ANALYSIS & SPEECH ACTIVITY DETECTION ---
     with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
-        # Distinct name mapping completely isolates speech boundaries from time-slice points
         speech_activity_intervals = librosa.effects.split(
             audio_data, 
             top_db=SILENCE_THRESHOLD_DB, 
@@ -214,7 +216,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
         fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=N_FFT)
 
-    # --- ADVANCED ACOUSTIC DIAGNOSTIC MATRIX ---
+    # --- ACOUSTIC DIAGNOSTIC CORE MATRIX ---
     sub_bass_mask = fft_freqs < 80                  
     vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) 
     presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  
@@ -231,17 +233,19 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     
     if is_stereo:
         findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo imagery detected. Safely summed left/right nodes to flat mono baseline.")
-    if rumble_delta > -15.0:
-        findings.append("⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high relative to the vocal core (potential HVAC or stand noise).")
-    if muffle_delta > 25.0:
-        findings.append("⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss relative to vocal body power.")
+    
+    # Corrected comparison logic using externalized constants
+    if rumble_delta > RUMBLE_THRESHOLD_DELTA:
+        findings.append(f"⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high ({rumble_delta:+.1f} dB relative to vocal core).")
+    if muffle_delta > MUFFLE_THRESHOLD_DELTA:
+        findings.append(f"⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss ({muffle_delta:.1f} dB drop below core).")
         
-    if rumble_delta > -15.0:
+    if rumble_delta > RUMBLE_THRESHOLD_DELTA:
         recommended_profile = "restoration"
-    elif muffle_delta > 25.0:
+    elif muffle_delta > MUFFLE_THRESHOLD_DELTA:
         recommended_profile = "brightness"
     
-    if not findings:
+    if not findings or (len(findings) == 1 and is_stereo):
         findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
 
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
@@ -285,7 +289,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         profile = profile.lower()
         console.print(Align.center(f"[yellow]Bypassing interactive menu using explicitly declared CLI flag: [bold]{PROFILE_DISPLAY_NAMES[profile]}[/bold][/yellow]\n", width=UI_WIDTH))
 
-    # --- DELTA MATCHING CONFIG MATRIX ---
+    # --- DELTA MATCHING MATRIX ---
     target = TARGET_PROFILES[profile]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
@@ -297,7 +301,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # --- XML GENERATION & PRESENTATION EXPORT ROUTING ---
+    # --- XML PRESSETS GENERATION ---
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
@@ -311,7 +315,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # --- CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE ---
+    # --- GRAPHIC VISUAL EQ TABLE ---
     eq_table = Table(
         title="\n[bold]Generated Correction Curve Layout[/bold]", 
         title_justify="left",
@@ -344,7 +348,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
             
         eq_table.add_row(freq_label, center_slider, gain_label)
 
-    # --- CONSOLIDATE DASHBOARD LAYOUT BLOCK ---
+    # --- DASHBOARD RENDER LAYOUT ---
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
