@@ -32,7 +32,8 @@ if getattr(sys, 'frozen', False):
 else:
     EXE_BASE_DIR = Path(__file__).parent
 
-BASE_DIR = EXE_BASE_DIR / "EQ Wizard"
+# Workspace always lives in Documents regardless of where the exe is installed
+BASE_DIR = Path.home() / "Documents" / "EQ Wizard"
 INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
@@ -429,6 +430,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     
     console.print()
     console.print(Align.center(final_panel, width=UI_WIDTH))
+    input("\n  Press Enter to exit...")
 
 if __name__ == "__main__":
     app()
