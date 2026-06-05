@@ -47,13 +47,7 @@ MIN_REQUIRED_DURATION = 1.0  # Absolute floor for clip duration to prevent analy
 UI_WIDTH = 80                # Fixed layout bounding width for terminal rendering
 
 # --- CALIBRATED DIAGNOSTIC THRESHOLDS (dBFS RELATIVE DELTAS) ---
-# For Rumble: (Sub-Bass Energy) - (Vocal Core Energy). 
-# A normal voice has quiet sub-bass (e.g., -40dB sub-bass vs -20dB core = -20dB delta).
-# If sub-bass approaches or overpowers the voice, the delta climbs toward 0dB or higher.
 RUMBLE_THRESHOLD_DELTA = -5.0  # Triggers if sub-bass gets within 5dB of or louder than the vocal core
-
-# For Muffle: (Vocal Core Energy) - (Presence Energy).
-# If the clarity/presence pocket drops significantly below the meat of the voice, it sounds muddy.
 MUFFLE_THRESHOLD_DELTA = 25.0  # Triggers if clarity pocket is more than 25dB quieter than the core
 
 TARGET_PROFILES = {
@@ -159,7 +153,11 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     file_path = INPUT_DIR / chosen_file
     
+    # ────────────────────────────────────────────────────────────────────────
+    # --- GLOBAL AUDIO PROCESSING SAFETY PERIMETER (Unified try/except) ---
+    # ────────────────────────────────────────────────────────────────────────
     try:
+        # A. TIMELINE SPLICING & INGESTION BLOCK
         with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
             total_duration = librosa.get_duration(path=str(file_path))
             
@@ -178,76 +176,78 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
                 audio_data = np.concatenate(segments)
             else:
                 audio_data, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True)
+
+        # B. CLIPPING VERIFICATION MATRIX
+        clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
+        clipping_pct = (clipping_samples / len(audio_data)) * 100
+
+        # C. SPECTRAL ANALYSIS & SPEECH DETECTION RUNTIME
+        with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
+            speech_activity_intervals = librosa.effects.split(
+                audio_data, 
+                top_db=SILENCE_THRESHOLD_DB, 
+                frame_length=N_FFT, 
+                hop_length=HOP_LENGTH
+            )
+            
+            if len(speech_activity_intervals) == 0:
+                raise ValueError("No active human speech frames detected. Verify input file is not dead silence.")
                 
+            voiced_frames = np.concatenate([audio_data[start:end] for start, end in speech_activity_intervals])
+                
+            stft = np.abs(librosa.stft(voiced_frames, n_fft=N_FFT, hop_length=HOP_LENGTH))
+            ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
+            fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=N_FFT)
+
+        # D. DIAGNOSTIC MATRIX EVALUATION BLOCK
+        sub_bass_mask = fft_freqs < 80                  
+        vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) 
+        presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  
+        
+        sub_bass_energy = np.mean(ltas[sub_bass_mask]) if np.any(sub_bass_mask) else -100
+        vocal_core_energy = np.mean(ltas[vocal_core_mask]) if np.any(vocal_core_mask) else -100
+        presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
+        
+        rumble_delta = sub_bass_energy - vocal_core_energy
+        muffle_delta = vocal_core_energy - presence_energy
+        
+        findings = []
+        recommended_profile = "podcast"
+        
+        if is_stereo:
+            findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo imagery detected. Safely summed left/right nodes to flat mono baseline.")
+        
+        if rumble_delta > RUMBLE_THRESHOLD_DELTA:
+            findings.append(f"⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high ({rumble_delta:+.1f} dB relative to vocal core).")
+        if muffle_delta > MUFFLE_THRESHOLD_DELTA:
+            findings.append(f"⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss ({muffle_delta:.1f} dB drop below core).")
+            
+        if rumble_delta > RUMBLE_THRESHOLD_DELTA:
+            recommended_profile = "restoration"
+        elif muffle_delta > MUFFLE_THRESHOLD_DELTA:
+            recommended_profile = "brightness"
+        
+        if not findings or (len(findings) == 1 and is_stereo):
+            findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
+
     except Exception as err:
-        ingest_error = Panel(
-            f"[bold red]❌ File Ingestion Failure[/bold red]\n\n"
-            f"The analyzer was unable to decode or process [yellow]{chosen_file}[/yellow].\n"
+        processing_error = Panel(
+            f"[bold red]❌ Pipeline Processing Failure[/bold red]\n\n"
+            f"The core audio engine encountered a critical error while evaluating [yellow]{chosen_file}[/yellow].\n"
             f"Reason: [dim]{str(err)}[/dim]\n\n"
-            f"[yellow]Suggestions:[/yellow]\n"
-            f"• Confirm the file is not corrupted or truncated.\n"
-            f"• Make sure it has read permissions and is a supported audio type.",
+            f"[yellow]Troubleshooting Actions:[/yellow]\n"
+            f"• Ensure the container file is uncorrupted and has a valid data frame schema.\n"
+            f"• Verify that the audio contains audible talking segments (not purely dead ambient silence).\n"
+            f"• Check that your local sound device/codec bindings are completely free.",
             border_style="red",
             width=UI_WIDTH
         )
-        console.print(Align.center(ingest_error, width=UI_WIDTH))
+        console.print(Align.center(processing_error, width=UI_WIDTH))
         raise typer.Exit(1)
 
-    # --- CHECK FOR CLIPPING ---
-    clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
-    clipping_pct = (clipping_samples / len(audio_data)) * 100
-
-    # --- SPECTRAL ANALYSIS & SPEECH ACTIVITY DETECTION ---
-    with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
-        speech_activity_intervals = librosa.effects.split(
-            audio_data, 
-            top_db=SILENCE_THRESHOLD_DB, 
-            frame_length=N_FFT, 
-            hop_length=HOP_LENGTH
-        )
-        
-        if len(speech_activity_intervals) == 0:
-            console.print(Align.center("[bold red]Error: No active human speech detected in the track frames.[/bold red]", width=UI_WIDTH))
-            raise typer.Exit()
-            
-        voiced_frames = np.concatenate([audio_data[start:end] for start, end in speech_activity_intervals])
-            
-        stft = np.abs(librosa.stft(voiced_frames, n_fft=N_FFT, hop_length=HOP_LENGTH))
-        ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
-        fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=N_FFT)
-
-    # --- ACOUSTIC DIAGNOSTIC CORE MATRIX ---
-    sub_bass_mask = fft_freqs < 80                  
-    vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) 
-    presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  
-    
-    sub_bass_energy = np.mean(ltas[sub_bass_mask]) if np.any(sub_bass_mask) else -100
-    vocal_core_energy = np.mean(ltas[vocal_core_mask]) if np.any(vocal_core_mask) else -100
-    presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
-    
-    rumble_delta = sub_bass_energy - vocal_core_energy
-    muffle_delta = vocal_core_energy - presence_energy
-    
-    findings = []
-    recommended_profile = "podcast"
-    
-    if is_stereo:
-        findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo imagery detected. Safely summed left/right nodes to flat mono baseline.")
-    
-    # Corrected comparison logic using externalized constants
-    if rumble_delta > RUMBLE_THRESHOLD_DELTA:
-        findings.append(f"⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high ({rumble_delta:+.1f} dB relative to vocal core).")
-    if muffle_delta > MUFFLE_THRESHOLD_DELTA:
-        findings.append(f"⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss ({muffle_delta:.1f} dB drop below core).")
-        
-    if rumble_delta > RUMBLE_THRESHOLD_DELTA:
-        recommended_profile = "restoration"
-    elif muffle_delta > MUFFLE_THRESHOLD_DELTA:
-        recommended_profile = "brightness"
-    
-    if not findings or (len(findings) == 1 and is_stereo):
-        findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
-
+    # ────────────────────────────────────────────────────────────────────────
+    # --- PRESENTATION & INTERACTIVE MENU LAYERS (Execution relies on safe data) ---
+    # ────────────────────────────────────────────────────────────────────────
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
     for finding in findings:
         rec_box.append(f"  {finding}")
@@ -256,7 +256,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     
     console.print(Align.center(Group(*rec_box), width=UI_WIDTH))
 
-    # --- INTERACTIVE SELECTION MENU ---
     if profile is None:
         profile_options = [
             questionary.Choice(
@@ -289,7 +288,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         profile = profile.lower()
         console.print(Align.center(f"[yellow]Bypassing interactive menu using explicitly declared CLI flag: [bold]{PROFILE_DISPLAY_NAMES[profile]}[/bold][/yellow]\n", width=UI_WIDTH))
 
-    # --- DELTA MATCHING MATRIX ---
+    # --- CURVE CO-DOMAIN INTERPOLATION MATCHING MATRIX ---
     target = TARGET_PROFILES[profile]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
@@ -301,7 +300,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # --- XML PRESSETS GENERATION ---
+    # --- FILE SERIALIZATION SYSTEM ---
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
@@ -348,7 +347,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
             
         eq_table.add_row(freq_label, center_slider, gain_label)
 
-    # --- DASHBOARD RENDER LAYOUT ---
+    # --- SYSTEM SUMMARY STATUS TERMINAL DASHBOARD ---
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
