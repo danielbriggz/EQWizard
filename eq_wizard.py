@@ -1,4 +1,5 @@
 import os
+import io
 import re
 import sys
 import platform
@@ -20,6 +21,11 @@ from rich import box
 # warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=UserWarning, module="librosa")
 warnings.filterwarnings("ignore", category=UserWarning, module="audioread")
+
+# Force UTF-8 output encoding for Windows console (fixes emoji/Unicode in compiled exe)
+if sys.stdout.encoding != 'utf-8':
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 import static_ffmpeg
 static_ffmpeg.add_paths()
@@ -104,7 +110,7 @@ def scan_workspace():
     
     # Text block centered via inner alignment inside the initial display group
     info_text = (
-        "[bold magenta]Wizard Workspace Initialized[/bold magenta] 🧙‍♂️✨\n\n"
+        "[bold magenta]Wizard Workspace Initialized[/bold magenta] \n\n"
         "Drop raw audio tracks into: [yellow]EQ Wizard/input/[/yellow]\n"
         "Your Audacity XML curves will generate in: [green]EQ Wizard/output/[/green]"
     )
@@ -116,9 +122,9 @@ def scan_workspace():
         expand=False
     )
     
-    tree = Tree(f"📁 [bold magenta]EQ Wizard Workspace[/bold magenta]")
-    input_branch = tree.add(f"📥 [bold yellow]input/[/bold yellow] ({len(files)} tracks found)")
-    tree.add("📤 [bold green]output/[/bold green]")
+    tree = Tree(f" [bold magenta]EQ Wizard Workspace[/bold magenta]")
+    input_branch = tree.add(f" [bold yellow]input/[/bold yellow] ({len(files)} tracks found)")
+    tree.add(" [bold green]output/[/bold green]")
     
     if not files:
         input_branch.add("[bold red]Empty. Drop files here and re-run.[/bold red]")
@@ -126,7 +132,7 @@ def scan_workspace():
         for file in files:
             file_path = INPUT_DIR / file
             size_mb = os.path.getsize(file_path) / (1024 * 1024)
-            input_branch.add(f"📄 [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
+            input_branch.add(f" [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
         
     initial_view = Group(
         "",
@@ -145,7 +151,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     """
     if profile is not None and profile.lower() not in TARGET_PROFILES:
         error_msg = (
-            f"\n[bold red]❌ Error: Unknown profile variant '{profile}'.[/bold red]\n"
+            f"\n[bold red] Error: Unknown profile variant '{profile}'.[/bold red]\n"
             f"Please specify a valid targets configuration key: [yellow]{', '.join(TARGET_PROFILES.keys())}[/yellow]\n"
         )
         console.print(Align.center(error_msg, width=UI_WIDTH))
@@ -154,7 +160,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     files = scan_workspace()
     if not files:
         console.print(Align.center(
-            "\n[yellow]💡 Drop audio files into the input folder, then re-run.[/yellow]\n",
+            "\n[yellow] Drop audio files into the input folder, then re-run.[/yellow]\n",
             width=UI_WIDTH
         ))
         input("  Press Enter to exit...")
@@ -237,12 +243,12 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         muffle_delta = vocal_core_energy - (np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100)
         
         if is_stereo:
-            findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo baseline downmix applied.")
+            findings.append("ℹ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo baseline downmix applied.")
         
         if rumble_delta > RUMBLE_THRESHOLD_DELTA:
-            findings.append(f"⚠️ [bold red]Low-End Rumble:[/bold red] Sub-bass energy high ({rumble_delta:+.1f} dB relative to core).")
+            findings.append(f" [bold red]Low-End Rumble:[/bold red] Sub-bass energy high ({rumble_delta:+.1f} dB relative to core).")
         if muffle_delta > MUFFLE_THRESHOLD_DELTA:
-            findings.append(f"⚠️ [bold yellow]Muffled Highs:[/bold yellow] Presence loss detected ({muffle_delta:.1f} dB drop below core).")
+            findings.append(f" [bold yellow]Muffled Highs:[/bold yellow] Presence loss detected ({muffle_delta:.1f} dB drop below core).")
             
         if rumble_delta > RUMBLE_THRESHOLD_DELTA:
             recommended_profile = "restoration"
@@ -250,12 +256,12 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
             recommended_profile = "brightness"
         
         if not findings or (len(findings) == 1 and is_stereo):
-            findings.append("✅ Frequency response allocation is clean and well-balanced.")
+            findings.append(" Frequency response allocation is clean and well-balanced.")
 
     except Exception as err:
         processing_error = Panel(
             Align.center(
-                f"[bold red]❌ Pipeline Processing Failure[/bold red]\n\n"
+                f"[bold red] Pipeline Processing Failure[/bold red]\n\n"
                 f"Reason: [dim]{str(err)}[/dim]\n\n"
                 f"[yellow]Troubleshooting:[/yellow]\n"
                 f"• Verify that the file is an uncorrupted audio track.\n"
@@ -274,7 +280,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     for line in findings:
         report_lines.append(Align.center(line))
     report_lines.append("")
-    report_lines.append(Align.center(f"🔮 Wizard Choice: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]"))
+    report_lines.append(Align.center(f" Wizard Choice: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]"))
     report_lines.append("") # Bottom padding
     
     report_panel = Panel(
@@ -289,9 +295,9 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     if profile is None:
         profile_options = [
-            questionary.Choice(title="Podcast Warmth Mode" + (" 🌟" if recommended_profile == "podcast" else ""), value="podcast"),
-            questionary.Choice(title="Audio Restoration Mode" + (" 🌟" if recommended_profile == "restoration" else ""), value="restoration"),
-            questionary.Choice(title="Vocal Brightness Mode" + (" 🌟" if recommended_profile == "brightness" else ""), value="brightness"),
+            questionary.Choice(title="Podcast Warmth Mode" + (" [*]" if recommended_profile == "podcast" else ""), value="podcast"),
+            questionary.Choice(title="Audio Restoration Mode" + (" [*]" if recommended_profile == "restoration" else ""), value="restoration"),
+            questionary.Choice(title="Vocal Brightness Mode" + (" [*]" if recommended_profile == "brightness" else ""), value="brightness"),
         ]
         default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
 
@@ -384,12 +390,12 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     meta_table.add_column("Value", justify="left", width=34)
 
     track_mode = "Stereo Downmixed" if is_stereo else "Native Mono"
-    clipping_status = f"[bold red]💥 High Risk ({clipping_pct:.2f}%)[/bold red]" if clipping_pct > 0.5 else f"[green]🛡️ Minimal ({clipping_pct:.2f}%)[/green]"
+    clipping_status = f"[bold red][!!] High Risk ({clipping_pct:.2f}%)[/bold red]" if clipping_pct > 0.5 else f"[green][OK] Minimal ({clipping_pct:.2f}%)[/green]"
 
-    meta_table.add_row("📥 Target File", ":", f"[cyan]{chosen_file}[/cyan]")
-    meta_table.add_row("🎛️ Audio Image", ":", f"[dim]{track_mode}[/dim]")
-    meta_table.add_row("💾 Profile Mode", ":", f"[magenta]{PROFILE_DISPLAY_NAMES[profile]}[/magenta]")
-    meta_table.add_row("🚨 Clipping Risk", ":", clipping_status)
+    meta_table.add_row(" Target File", ":", f"[cyan]{chosen_file}[/cyan]")
+    meta_table.add_row(" Audio Image", ":", f"[dim]{track_mode}[/dim]")
+    meta_table.add_row(" Profile Mode", ":", f"[magenta]{PROFILE_DISPLAY_NAMES[profile]}[/magenta]")
+    meta_table.add_row(" Clipping Risk", ":", clipping_status)
 
     # ────────────────────────────────────────────────────────────────────────
     # --- ENCAPSULATED SYSTEM SUMMARY DASHBOARD ---
@@ -403,20 +409,20 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         Align.center(eq_table),
         Align.center("─" * (INNER_CONTENT_WIDTH - 4)),
         "",
-        Align.center(f"[bold green]✓[/bold green] Preset saved: [cyan]output/{local_out_path.name}[/cyan]")
+        Align.center(f"[bold green][OK][/bold green] Preset saved: [cyan]output/{local_out_path.name}[/cyan]")
     ]
     
     if injected_successfully:
         dashboard_elements.extend([
-            Align.center(f"[bold green]✓[/bold green] Preset synced into Audacity config profiles."),
+            Align.center(f"[bold green][OK][/bold green] Preset synced into Audacity config profiles."),
             "",
-            Align.center("🧙‍♂️ [bold magenta]Quick Import Instructions[/bold magenta]"),
+            Align.center(" [bold magenta]Quick Import Instructions[/bold magenta]"),
             Align.center("[yellow]Effects -> Filter Curve EQ -> Manage -> Presets[/yellow]"),
             "" # Bottom breathing room
         ])
     else:
         dashboard_elements.extend([
-            Align.center("⚠️ [yellow]AppData system paths unavailable. Load preset manually via XML output.[/yellow]"),
+            Align.center(" [yellow][!]AppData system paths unavailable. Load preset manually via XML output.[/yellow]"),
             ""
         ])
 
