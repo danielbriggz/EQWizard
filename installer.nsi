@@ -17,6 +17,7 @@ Section "Install"
 
     SetOutPath "$INSTDIR"
     File "dist\EQWizard\EQWizard.exe"
+    File "EQWiz.ico"
 
     SetOutPath "$INSTDIR\_internal"
     File /r "dist\EQWizard\_internal\*.*"
@@ -25,7 +26,7 @@ Section "Install"
     CreateDirectory "$DOCUMENTS\EQ Wizard\input"
     CreateDirectory "$DOCUMENTS\EQ Wizard\output"
 
-    CreateShortcut "$DESKTOP\EQ Wizard.lnk" "$INSTDIR\EQWizard.exe"
+    CreateShortcut "$DESKTOP\EQ Wizard.lnk" "$INSTDIR\EQWizard.exe" "" "$INSTDIR\EQWiz.ico" 0
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -48,6 +49,7 @@ SectionEnd
 Section "Uninstall"
 
     Delete "$INSTDIR\EQWizard.exe"
+    Delete "$INSTDIR\EQWiz.ico"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir /r "$INSTDIR\_internal"
     RMDir "$INSTDIR"
