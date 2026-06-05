@@ -154,7 +154,17 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     file_path = INPUT_DIR / chosen_file
     
     # ────────────────────────────────────────────────────────────────────────
-    # --- GLOBAL AUDIO PROCESSING SAFETY PERIMETER (Unified try/except) ---
+    # --- ANCHOR SCOPE DEFAULTS (Defensive Guard Against Flow Refactoring) ---
+    # ────────────────────────────────────────────────────────────────────────
+    is_stereo = False
+    clipping_pct = 0.0
+    findings = []
+    recommended_profile = "podcast"
+    ltas = np.array([])
+    fft_freqs = np.array([])
+    
+    # ────────────────────────────────────────────────────────────────────────
+    # --- GLOBAL AUDIO PROCESSING SAFETY PERIMETER ---
     # ────────────────────────────────────────────────────────────────────────
     try:
         # A. TIMELINE SPLICING & INGESTION BLOCK
@@ -211,9 +221,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         rumble_delta = sub_bass_energy - vocal_core_energy
         muffle_delta = vocal_core_energy - presence_energy
         
-        findings = []
-        recommended_profile = "podcast"
-        
         if is_stereo:
             findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo imagery detected. Safely summed left/right nodes to flat mono baseline.")
         
@@ -246,7 +253,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         raise typer.Exit(1)
 
     # ────────────────────────────────────────────────────────────────────────
-    # --- PRESENTATION & INTERACTIVE MENU LAYERS (Execution relies on safe data) ---
+    # --- PRESENTATION & INTERACTIVE MENU LAYERS ---
     # ────────────────────────────────────────────────────────────────────────
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
     for finding in findings:
