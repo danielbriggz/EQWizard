@@ -33,8 +33,18 @@ BASE_DIR = EXE_BASE_DIR / "EQ Wizard"
 INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
+# ────────────────────────────────────────────────────────────────────────
+# --- AUDIO PROCESSING CONFIGURATION CONSTANTS ---
+# ────────────────────────────────────────────────────────────────────────
 SAMPLE_RATE = 44100
-UI_WIDTH = 80
+N_FFT = 2048
+HOP_LENGTH = 512
+SILENCE_THRESHOLD_DB = 40    # Top dB below reference to register active human speech
+CLAMP_MIN_GAIN = -9.0        # Hard maximum allowable EQ cut ceiling (dB)
+CLAMP_MAX_GAIN = 6.0         # Hard maximum allowable EQ boost ceiling (dB)
+SMOOTHING_WINDOW = 15        # Convolution moving average kernel size for curve interpolation
+MIN_REQUIRED_DURATION = 1.0  # Absolute floor for clip duration to prevent analytical failure
+UI_WIDTH = 80                # Fixed layout bounding width for terminal rendering
 
 TARGET_PROFILES = {
     "podcast": [
@@ -111,7 +121,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     """
     EQ Wizard - Acoustic Optimization Pipeline Interface
     """
-    # 1. DEFENSIVE CLI INPUT VALIDATION
     if profile is not None and profile.lower() not in TARGET_PROFILES:
         error_msg = (
             f"\n[bold red]❌ Error: Unknown profile variant '{profile}'.[/bold red]\n"
@@ -129,7 +138,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     note_msg = "\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n"
     console.print(Align.center(note_msg, width=UI_WIDTH))
     
-    # 2. FILE SELECTION
     chosen_file = questionary.select(
         "Select the track to process (Use Arrow Keys, press Enter):",
         choices=files
@@ -141,44 +149,72 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     file_path = INPUT_DIR / chosen_file
     
-    # 3. INTERPOLATED CODEC TRACK MORPHOLOGY CHECK (Stereo vs Mono)
-    with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
-        total_duration = librosa.get_duration(path=str(file_path))
-        
-        # Load a small sample frames header array to safely inspect structural channel configurations
-        probe_clip, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.5)
-        is_stereo = probe_clip.ndim > 1 and probe_clip.shape[0] > 1
-        
-        # Pull timeline segments using native float-averaging downmixing maps
-        if total_duration > 90:
-            intervals = np.linspace(0, total_duration - 9, num=10)
-            segments = []
-            for start_time in intervals:
-                seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True, offset=start_time, duration=9)
-                segments.append(seg)
-            audio_data = np.concatenate(segments)
-        else:
-            audio_data, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True)
+    # ────────────────────────────────────────────────────────────────────────
+    # --- HARDENED INGESTION & CODEC EXCEPTION BOUNDARY ---
+    # ────────────────────────────────────────────────────────────────────────
+    try:
+        with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
+            total_duration = librosa.get_duration(path=str(file_path))
+            
+            if total_duration < MIN_REQUIRED_DURATION:
+                raise ValueError(f"Track length ({total_duration:.2f}s) is below analytical floor ({MIN_REQUIRED_DURATION}s).")
+            
+            # Non-destructive structural morphology probe
+            probe_clip, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.1)
+            is_stereo = probe_clip.ndim > 1 and probe_clip.shape[0] > 1
+            
+            if total_duration > 90:
+                # Named unique variable to clear up namespace shadow bugs
+                timeline_slice_anchors = np.linspace(0, total_duration - 9, num=10)
+                segments = []
+                for start_time in timeline_slice_anchors:
+                    seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True, offset=start_time, duration=9)
+                    segments.append(seg)
+                audio_data = np.concatenate(segments)
+            else:
+                audio_data, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True)
+                
+    except Exception as err:
+        ingest_error = Panel(
+            f"[bold red]❌ File Ingestion Failure[/bold red]\n\n"
+            f"The analyzer was unable to decode or process [yellow]{chosen_file}[/yellow].\n"
+            f"Reason: [dim]{str(err)}[/dim]\n\n"
+            f"[yellow]Suggestions:[/yellow]\n"
+            f"• Confirm the file is not corrupted or truncated.\n"
+            f"• Make sure it has read permissions and is a supported audio type.",
+            border_style="red",
+            width=UI_WIDTH
+        )
+        console.print(Align.center(ingest_error, width=UI_WIDTH))
+        raise typer.Exit(1)
 
-    # 4. CHECK FOR CLIPPING
+    # --- CHECK FOR CLIPPING ---
     clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
     clipping_pct = (clipping_samples / len(audio_data)) * 100
 
-    # 5. SPECTRAL ANALYSIS
+    # ────────────────────────────────────────────────────────────────────────
+    # --- SPECTRAL ANALYSIS & TYPED INTERVALLIC MAPPING ---
+    # ────────────────────────────────────────────────────────────────────────
     with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
-        intervals = librosa.effects.split(audio_data, top_db=40, frame_length=2048, hop_length=512)
+        # Distinct name mapping completely isolates speech boundaries from time-slice points
+        speech_activity_intervals = librosa.effects.split(
+            audio_data, 
+            top_db=SILENCE_THRESHOLD_DB, 
+            frame_length=N_FFT, 
+            hop_length=HOP_LENGTH
+        )
         
-        if len(intervals) == 0:
+        if len(speech_activity_intervals) == 0:
             console.print(Align.center("[bold red]Error: No active human speech detected in the track frames.[/bold red]", width=UI_WIDTH))
             raise typer.Exit()
             
-        voiced_frames = np.concatenate([audio_data[start:end] for start, end in intervals])
+        voiced_frames = np.concatenate([audio_data[start:end] for start, end in speech_activity_intervals])
             
-        stft = np.abs(librosa.stft(voiced_frames, n_fft=2048, hop_length=512))
+        stft = np.abs(librosa.stft(voiced_frames, n_fft=N_FFT, hop_length=HOP_LENGTH))
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
-        fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2048)
+        fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=N_FFT)
 
-    # 6. ADVANCED ACOUSTIC DIAGNOSTIC MATRIX
+    # --- ADVANCED ACOUSTIC DIAGNOSTIC MATRIX ---
     sub_bass_mask = fft_freqs < 80                  
     vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) 
     presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  
@@ -208,7 +244,6 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     if not findings:
         findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
 
-    # Render Report Summary Panel
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
     for finding in findings:
         rec_box.append(f"  {finding}")
@@ -217,7 +252,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     
     console.print(Align.center(Group(*rec_box), width=UI_WIDTH))
 
-    # 7. INTERACTIVE CHOICE SELECTION ENGINE (Fires if no valid explicit CLI bypass is given)
+    # --- INTERACTIVE SELECTION MENU ---
     if profile is None:
         profile_options = [
             questionary.Choice(
@@ -250,19 +285,19 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         profile = profile.lower()
         console.print(Align.center(f"[yellow]Bypassing interactive menu using explicitly declared CLI flag: [bold]{PROFILE_DISPLAY_NAMES[profile]}[/bold][/yellow]\n", width=UI_WIDTH))
 
-    # 8. DELTA MATCHING MATRIX
+    # --- DELTA MATCHING CONFIG MATRIX ---
     target = TARGET_PROFILES[profile]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
     
     raw_delta = interp_target - ltas
-    clamped_delta = np.clip(raw_delta, -9.0, 6.0) 
-    smoothed_delta = np.convolve(clamped_delta, np.ones(15)/15, mode='same')
+    clamped_delta = np.clip(raw_delta, CLAMP_MIN_GAIN, CLAMP_MAX_GAIN) 
+    smoothed_delta = np.convolve(clamped_delta, np.ones(SMOOTHING_WINDOW)/SMOOTHING_WINDOW, mode='same')
 
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # 9. TWIN-EXPORT PRESENTATION ROUTING
+    # --- XML GENERATION & PRESENTATION EXPORT ROUTING ---
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
@@ -276,7 +311,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # 10. CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE
+    # --- CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE ---
     eq_table = Table(
         title="\n[bold]Generated Correction Curve Layout[/bold]", 
         title_justify="left",
@@ -309,7 +344,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
             
         eq_table.add_row(freq_label, center_slider, gain_label)
 
-    # 11. BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT
+    # --- CONSOLIDATE DASHBOARD LAYOUT BLOCK ---
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
