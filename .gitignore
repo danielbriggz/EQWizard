@@ -1,2 +1,8 @@
+build/
+dist/
 EQ Wizard/
-__init__.py
+
+EQ_Wizard.spec
+EQWizard.spec
+
+run_wizard.bat

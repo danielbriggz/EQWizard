@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import platform
 import warnings
@@ -13,12 +14,12 @@ from rich.panel import Panel
 from rich.tree import Tree
 from rich.align import Align
 from rich.table import Table
-from rich.padding import Padding
-from rich import box  # Fixed: Imported box styles modules explicitly here
+from rich import box
 
 # --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
-warnings.filterwarnings("ignore", category=FutureWarning)
-warnings.filterwarnings("ignore", category=UserWarning)
+# warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=UserWarning, module="librosa")
+warnings.filterwarnings("ignore", category=UserWarning, module="audioread")
 
 import static_ffmpeg
 static_ffmpeg.add_paths()
@@ -48,10 +49,8 @@ SMOOTHING_WINDOW = 15        # Convolution moving average kernel size for curve 
 MIN_REQUIRED_DURATION = 1.0  # Absolute floor for clip duration to prevent analytical failure
 
 # --- GEOMETRY SPECIFICATION CONFIGURATION ---
-UI_WIDTH = 80              # Strict bounding outer container limit
-INNER_PADDING_X = 10         # Left and Right internal gutter boundaries
-INNER_PADDING_Y = 5        # Top and Bottom padding rows
-INNER_CONTENT_WIDTH = 60 # Leaves exactly 88 columns for render assets
+UI_WIDTH = 80                # Restructured structural container limit
+INNER_CONTENT_WIDTH = UI_WIDTH - 6  # Safely nested inside panel columns to prevent crowding
 
 # --- CALIBRATED DIAGNOSTIC THRESHOLDS (dBFS RELATIVE DELTAS) ---
 RUMBLE_THRESHOLD_DELTA = -5.0  # Triggers if sub-bass gets within 5dB of or louder than the vocal core
@@ -102,11 +101,14 @@ def scan_workspace():
     valid_extensions = ('.mp3', '.m4a', '.wav', '.flac')
     files = [f for f in os.listdir(INPUT_DIR) if f.lower().endswith(valid_extensions)]
     
-    # Custom rounded context box map
+    # Text block centered via inner alignment inside the initial display group
+    info_text = (
+        "[bold magenta]Wizard Workspace Initialized[/bold magenta] 🧙‍♂️✨\n\n"
+        "Drop raw audio tracks into: [yellow]EQ Wizard/input/[/yellow]\n"
+        "Your Audacity XML curves will generate in: [green]EQ Wizard/output/[/green]"
+    )
     info_panel = Panel(
-        "[bold magenta]Wizard Workspace Initialized[/bold magenta] 🧙‍♂️✨\n"
-        "Drop raw audio tracks into [yellow]EQ Wizard/input/[/yellow]\n"
-        "Your Audacity XML curves will automatically generate in [green]EQ Wizard/output/[/green]",
+        Align.center(info_text, vertical="middle"),
         border_style="magenta",
         box=box.ROUNDED,
         width=INNER_CONTENT_WIDTH,
@@ -119,24 +121,21 @@ def scan_workspace():
     
     if not files:
         input_branch.add("[bold red]Empty. Drop files here and re-run.[/bold red]")
-        initial_view = Padding(
-            Group(info_panel, "", tree),
-            pad=(INNER_PADDING_Y, INNER_PADDING_X, INNER_PADDING_Y, INNER_PADDING_X)
-        )
-        console.print(Align.center(initial_view, width=UI_WIDTH))
-        return None
-
-    for file in files:
-        file_path = INPUT_DIR / file
-        size_mb = os.path.getsize(file_path) / (1024 * 1024)
-        input_branch.add(f"📄 [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
+    else:
+        for file in files:
+            file_path = INPUT_DIR / file
+            size_mb = os.path.getsize(file_path) / (1024 * 1024)
+            input_branch.add(f"📄 [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
         
-    initial_view = Padding(
-        Group(info_panel, "", tree),
-        pad=(INNER_PADDING_Y, INNER_PADDING_X, INNER_PADDING_Y, INNER_PADDING_X)
+    initial_view = Group(
+        "",
+        Align.center(info_panel),
+        "",
+        Align.center(tree, width=INNER_CONTENT_WIDTH - 12),
+        ""
     )
-    console.print(Align.center(initial_view, width=UI_WIDTH))
-    return files
+    console.print(Align.center(Panel(initial_view, width=UI_WIDTH, border_style="dim")))
+    return files if files else None
 
 @app.command()
 def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional explicit target curve profile optimization bypass: podcast, restoration, brightness")):
@@ -153,6 +152,11 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     files = scan_workspace()
     if not files:
+        console.print(Align.center(
+            "\n[yellow]💡 Drop audio files into the input folder, then re-run.[/yellow]\n",
+            width=UI_WIDTH
+        ))
+        input("  Press Enter to exit...")
         raise typer.Exit()
     
     console.print() 
@@ -226,16 +230,16 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         
         sub_bass_energy = np.mean(ltas[sub_bass_mask]) if np.any(sub_bass_mask) else -100
         vocal_core_energy = np.mean(ltas[vocal_core_mask]) if np.any(vocal_core_mask) else -100
-        presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
+        # presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
         
         rumble_delta = sub_bass_energy - vocal_core_energy
-        muffle_delta = vocal_core_energy - presence_energy
+        muffle_delta = vocal_core_energy - (np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100)
         
         if is_stereo:
-            findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo image detected. Downmixed fields to flat baseline mono.")
+            findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo baseline downmix applied.")
         
         if rumble_delta > RUMBLE_THRESHOLD_DELTA:
-            findings.append(f"⚠️ [bold red]Low-End Rumble:[/bold red] Sub-bass energy is high ({rumble_delta:+.1f} dB relative to core).")
+            findings.append(f"⚠️ [bold red]Low-End Rumble:[/bold red] Sub-bass energy high ({rumble_delta:+.1f} dB relative to core).")
         if muffle_delta > MUFFLE_THRESHOLD_DELTA:
             findings.append(f"⚠️ [bold yellow]Muffled Highs:[/bold yellow] Presence loss detected ({muffle_delta:.1f} dB drop below core).")
             
@@ -249,43 +253,44 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     except Exception as err:
         processing_error = Panel(
-            f"[bold red]❌ Pipeline Processing Failure[/bold red]\n\n"
-            f"Reason: [dim]{str(err)}[/dim]\n\n"
-            f"[yellow]Troubleshooting:[/yellow]\n"
-            f"• Verify that the file is an uncorrupted audio track.\n"
-            f"• Ensure track contains vocal frequencies (not pure silence).",
+            Align.center(
+                f"[bold red]❌ Pipeline Processing Failure[/bold red]\n\n"
+                f"Reason: [dim]{str(err)}[/dim]\n\n"
+                f"[yellow]Troubleshooting:[/yellow]\n"
+                f"• Verify that the file is an uncorrupted audio track.\n"
+                f"• Ensure track contains vocal frequencies (not pure silence)."
+            ),
             border_style="red",
-            width=INNER_CONTENT_WIDTH
+            width=UI_WIDTH
         )
-        console.print(Align.center(Padding(processing_error, pad=(INNER_PADDING_Y, INNER_PADDING_X, INNER_PADDING_Y, INNER_PADDING_X)), width=UI_WIDTH))
+        console.print(Align.center(processing_error, width=UI_WIDTH))
         raise typer.Exit(1)
 
     # ────────────────────────────────────────────────────────────────────────
     # --- DIAGNOSTIC PANEL LAYER ---
     # ────────────────────────────────────────────────────────────────────────
-    report_lines = [f"{line}" for line in findings]
-    report_lines.append(f"\n🔮 Wizard Choice: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]")
+    report_lines = [""] # Padding line
+    for line in findings:
+        report_lines.append(Align.center(line))
+    report_lines.append("")
+    report_lines.append(Align.center(f"🔮 Wizard Choice: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]"))
+    report_lines.append("") # Bottom padding
     
     report_panel = Panel(
         Group(*report_lines),
-        title="[bold magenta]Acoustic Diagnostic Report[/bold magenta]",
-        title_align="left",
+        title="[bold magenta] Acoustic Diagnostic Report [/bold magenta]",
+        title_align="center",
         border_style="magenta",
-        width=INNER_CONTENT_WIDTH
+        width=UI_WIDTH
     )
-    
-    diagnostic_wrapper = Padding(
-        report_panel,
-        pad=(INNER_PADDING_Y, INNER_PADDING_X, INNER_PADDING_Y, INNER_PADDING_X)
-    )
-    console.print(Align.center(diagnostic_wrapper, width=UI_WIDTH))
+    console.print(Align.center(report_panel, width=UI_WIDTH))
     console.print()
 
     if profile is None:
         profile_options = [
-            questionary.Choice(title=f"Podcast Warmth Mode" + (" 🌟" if recommended_profile == "podcast" else ""), value="podcast"),
-            questionary.Choice(title=f"Audio Restoration Mode" + (" 🌟" if recommended_profile == "restoration" else ""), value="restoration"),
-            questionary.Choice(title=f"Vocal Brightness Mode" + (" 🌟" if recommended_profile == "brightness" else ""), value="brightness"),
+            questionary.Choice(title="Podcast Warmth Mode" + (" 🌟" if recommended_profile == "podcast" else ""), value="podcast"),
+            questionary.Choice(title="Audio Restoration Mode" + (" 🌟" if recommended_profile == "restoration" else ""), value="restoration"),
+            questionary.Choice(title="Vocal Brightness Mode" + (" 🌟" if recommended_profile == "brightness" else ""), value="brightness"),
         ]
         default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
 
@@ -315,34 +320,38 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
     # --- FILE SERIALIZATION SYSTEM ---
-    preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
+    safe_stem = re.sub(r'[^\w\-_. ]', '_', Path(chosen_file).stem)
+    preset_title = f"Wizard_{profile.upper()}_{safe_stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
     local_out_path = OUTPUT_DIR / f"{preset_title}.xml"
+    if local_out_path.resolve().parent != OUTPUT_DIR.resolve():
+        raise ValueError(f"Unsafe output path detected: {local_out_path}")
     local_out_path.write_text(xml_content, encoding="utf-8")
     
     audacity_folder = get_audacity_presets_path()
     injected_successfully = False
     if audacity_folder and audacity_folder.exists():
         audacity_out_path = audacity_folder / f"{preset_title}.txt"
-        audacity_out_path.write_text(xml_content, encoding="utf-8")
-        injected_successfully = True
+        if audacity_out_path.resolve().parent == audacity_folder.resolve():
+            audacity_out_path.write_text(xml_content, encoding="utf-8")
+            injected_successfully = True
 
     # ────────────────────────────────────────────────────────────────────────
     # --- RIGID TRACKING SYMMETRICAL STEREO METER GRAPH ENGINE ---
     # ────────────────────────────────────────────────────────────────────────
-    MAX_BLOCKS = 15
-    header_visual = f"[bold red]{'Cuts (-9dB)':>15}[/bold red]│[bold cyan]{'(+6dB) Boosts':<15}[/bold cyan]"
+    MAX_BLOCKS = 10
+    header_visual = f"[bold red]{'Cuts (-9dB)':>10}[/bold red]│[bold cyan]{'(+6dB) Boosts':<10}[/bold cyan]"
     
     eq_table = Table(
         box=None, 
-        width=INNER_CONTENT_WIDTH - 4,
-        padding=(0, 2),
+        width=INNER_CONTENT_WIDTH,
+        padding=(0, 1),
         show_header=True
     )
-    eq_table.add_column("Frequency Node", justify="right", style="dim", width=18)
-    eq_table.add_column(header_visual, justify="center", width=33)
-    eq_table.add_column("Gain Delta", justify="left", width=14)
+    eq_table.add_column("Frequency", justify="right", style="dim", width=12)
+    eq_table.add_column(header_visual, justify="center", width=23)
+    eq_table.add_column("Gain Delta", justify="left", width=12)
 
     for f, g in zip(export_freqs, export_gains):
         freq_label = f"{f} Hz" if f < 1000 else f"{f/1000:.1f} kHz"
@@ -368,15 +377,16 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     # ────────────────────────────────────────────────────────────────────────
     # --- COMPACT METADATA SYSTEM TABLE ---
     # ────────────────────────────────────────────────────────────────────────
-    meta_table = Table(box=None, padding=(0, 2), show_header=False, width=INNER_CONTENT_WIDTH - 4)
-    meta_table.add_column("Property", style="bold white", justify="left", width=16)
+    meta_table = Table(box=None, padding=(0, 1), show_header=False, width=INNER_CONTENT_WIDTH)
+    meta_table.add_column("Property", style="bold white", justify="right", width=18)
     meta_table.add_column("Separator", justify="center", width=2)
-    meta_table.add_column("Value", justify="left")
+    meta_table.add_column("Value", justify="left", width=34)
 
     track_mode = "Stereo Downmixed" if is_stereo else "Native Mono"
     clipping_status = f"[bold red]💥 High Risk ({clipping_pct:.2f}%)[/bold red]" if clipping_pct > 0.5 else f"[green]🛡️ Minimal ({clipping_pct:.2f}%)[/green]"
 
-    meta_table.add_row("📥 Target File", ":", f"[cyan]{chosen_file}[/cyan] [dim]({track_mode})[/dim]")
+    meta_table.add_row("📥 Target File", ":", f"[cyan]{chosen_file}[/cyan]")
+    meta_table.add_row("🎛️ Audio Image", ":", f"[dim]{track_mode}[/dim]")
     meta_table.add_row("💾 Profile Mode", ":", f"[magenta]{PROFILE_DISPLAY_NAMES[profile]}[/magenta]")
     meta_table.add_row("🚨 Clipping Risk", ":", clipping_status)
 
@@ -384,32 +394,37 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     # --- ENCAPSULATED SYSTEM SUMMARY DASHBOARD ---
     # ────────────────────────────────────────────────────────────────────────
     dashboard_elements = [
-        meta_table,
-        "\n[bold white]Generated Correction Curve Layout[/bold white]",
-        "─" * (INNER_CONTENT_WIDTH - 2),
-        eq_table,
-        "─" * (INNER_CONTENT_WIDTH - 2),
-        f"[bold green]✓[/bold green] Preset saved: [cyan]output/{local_out_path.name}[/cyan]"
+        "", # Top breathing room
+        Align.center(meta_table),
+        "",
+        Align.center("[bold white]Generated Correction Curve Layout[/bold white]"),
+        Align.center("─" * (INNER_CONTENT_WIDTH - 4)),
+        Align.center(eq_table),
+        Align.center("─" * (INNER_CONTENT_WIDTH - 4)),
+        "",
+        Align.center(f"[bold green]✓[/bold green] Preset saved: [cyan]output/{local_out_path.name}[/cyan]")
     ]
     
     if injected_successfully:
         dashboard_elements.extend([
-            f"[bold green]✓[/bold green] Preset actively synced into Audacity config profiles.",
-            "\n🧙‍♂️ [bold magenta]Quick Import:[/bold magenta] Open Audacity -> [yellow]Effects -> Filter Curve EQ[/yellow]",
-            "[dim]Click Manage -> Presets, select your track's profile variant to apply.[/dim]"
+            Align.center(f"[bold green]✓[/bold green] Preset synced into Audacity config profiles."),
+            "",
+            Align.center("🧙‍♂️ [bold magenta]Quick Import Instructions[/bold magenta]"),
+            Align.center("[yellow]Effects -> Filter Curve EQ -> Manage -> Presets[/yellow]"),
+            "" # Bottom breathing room
         ])
     else:
-        dashboard_elements.append("⚠️ [yellow]AppData system paths unavailable. Load preset manually via XML output.[/yellow]")
+        dashboard_elements.extend([
+            Align.center("⚠️ [yellow]AppData system paths unavailable. Load preset manually via XML output.[/yellow]"),
+            ""
+        ])
 
-    dashboard_group = Group(*dashboard_elements)
-
-    # Intentional Container Frame wrapping everything cleanly at a firm 120 chars wide with 15 cell inner padding margins
     final_panel = Panel(
-        dashboard_group,
+        Group(*dashboard_elements),
         title="[bold green] Optimization Complete [/bold green]",
+        title_align="center",
         border_style="green",
-        width=UI_WIDTH,
-        padding=(INNER_PADDING_Y, INNER_PADDING_X)
+        width=UI_WIDTH
     )
     
     console.print()
