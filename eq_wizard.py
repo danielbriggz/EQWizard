@@ -107,10 +107,19 @@ def scan_workspace():
     return files
 
 @app.command()
-def start():
+def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional explicit target curve profile optimization bypass: podcast, restoration, brightness")):
     """
     EQ Wizard - Acoustic Optimization Pipeline Interface
     """
+    # 1. DEFENSIVE CLI INPUT VALIDATION
+    if profile is not None and profile.lower() not in TARGET_PROFILES:
+        error_msg = (
+            f"\n[bold red]❌ Error: Unknown profile variant '{profile}'.[/bold red]\n"
+            f"Please specify a valid targets configuration key: [yellow]{', '.join(TARGET_PROFILES.keys())}[/yellow]\n"
+        )
+        console.print(Align.center(error_msg, width=UI_WIDTH))
+        raise typer.Exit(1)
+
     files = scan_workspace()
     if not files:
         standby_msg = "\n[yellow]💡 Standing by. Place an audio file in the input directory and re-run.[/yellow]\n"
@@ -120,7 +129,7 @@ def start():
     note_msg = "\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n"
     console.print(Align.center(note_msg, width=UI_WIDTH))
     
-    # 1. CHOOSE TRACK
+    # 2. FILE SELECTION
     chosen_file = questionary.select(
         "Select the track to process (Use Arrow Keys, press Enter):",
         choices=files
@@ -132,26 +141,30 @@ def start():
 
     file_path = INPUT_DIR / chosen_file
     
-    # 2. LOAD & TIME SLICE
+    # 3. INTERPOLATED CODEC TRACK MORPHOLOGY CHECK (Stereo vs Mono)
     with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
         total_duration = librosa.get_duration(path=str(file_path))
         
+        # Load a small sample frames header array to safely inspect structural channel configurations
+        probe_clip, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.5)
+        is_stereo = probe_clip.ndim > 1 and probe_clip.shape[0] > 1
+        
+        # Pull timeline segments using native float-averaging downmixing maps
         if total_duration > 90:
             intervals = np.linspace(0, total_duration - 9, num=10)
             segments = []
             for start_time in intervals:
-                seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, offset=start_time, duration=9)
-                segments.append(seg[0] if seg.ndim > 1 else seg)
+                seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True, offset=start_time, duration=9)
+                segments.append(seg)
             audio_data = np.concatenate(segments)
         else:
-            seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False)
-            audio_data = seg[0] if seg.ndim > 1 else seg
+            audio_data, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True)
 
-    # 3. CHECK FOR CLIPPING
+    # 4. CHECK FOR CLIPPING
     clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
     clipping_pct = (clipping_samples / len(audio_data)) * 100
 
-    # 4. SPECTRAL ANALYSIS
+    # 5. SPECTRAL ANALYSIS
     with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
         intervals = librosa.effects.split(audio_data, top_db=40, frame_length=2048, hop_length=512)
         
@@ -165,38 +178,37 @@ def start():
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
         fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2048)
 
-    # 5. ADVANCED ACOUSTIC DIAGNOSTIC MATRIX
-    # Isolate spectral bands using real audio engineering boundary logic
-    sub_bass_mask = fft_freqs < 80                  # True Sub-Bass/Rumble pocket
-    vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) # Core power of human speech
-    presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  # Articulation/Clarity pocket
+    # 6. ADVANCED ACOUSTIC DIAGNOSTIC MATRIX
+    sub_bass_mask = fft_freqs < 80                  
+    vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) 
+    presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  
     
     sub_bass_energy = np.mean(ltas[sub_bass_mask]) if np.any(sub_bass_mask) else -100
     vocal_core_energy = np.mean(ltas[vocal_core_mask]) if np.any(vocal_core_mask) else -100
     presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
     
-    # Calculate relative deltas to neutralize track normalization differences
     rumble_delta = sub_bass_energy - vocal_core_energy
     muffle_delta = vocal_core_energy - presence_energy
     
     findings = []
-    recommended_profile = "podcast" # Default clean baseline
+    recommended_profile = "podcast"
     
+    if is_stereo:
+        findings.append("ℹ️ [bold cyan]Multi-Channel Source:[/bold cyan] Stereo imagery detected. Safely summed left/right nodes to flat mono baseline.")
     if rumble_delta > -15.0:
         findings.append("⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high relative to the vocal core (potential HVAC or stand noise).")
     if muffle_delta > 25.0:
         findings.append("⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss relative to vocal body power.")
         
-    # Priority Tiebreaker Sorting Logic
-    if "⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high relative to the vocal core (potential HVAC or stand noise)." in findings:
+    if rumble_delta > -15.0:
         recommended_profile = "restoration"
-    elif "⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss relative to vocal body power." in findings:
+    elif muffle_delta > 25.0:
         recommended_profile = "brightness"
     
     if not findings:
         findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
 
-    # Render Report Dashboard Summary Window
+    # Render Report Summary Panel
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
     for finding in findings:
         rec_box.append(f"  {finding}")
@@ -205,35 +217,40 @@ def start():
     
     console.print(Align.center(Group(*rec_box), width=UI_WIDTH))
 
-    # 6. INTERACTIVE SELECT ENGINE (User keeps total creative authority)
-    profile_options = [
-        questionary.Choice(
-            title=f"Podcast Warmth Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "podcast" else ""), 
-            value="podcast"
-        ),
-        questionary.Choice(
-            title=f"Audio Restoration Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "restoration" else ""), 
-            value="restoration"
-        ),
-        questionary.Choice(
-            title=f"Vocal Brightness Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "brightness" else ""), 
-            value="brightness"
-        ),
-    ]
+    # 7. INTERACTIVE CHOICE SELECTION ENGINE (Fires if no valid explicit CLI bypass is given)
+    if profile is None:
+        profile_options = [
+            questionary.Choice(
+                title=f"Podcast Warmth Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "podcast" else ""), 
+                value="podcast"
+            ),
+            questionary.Choice(
+                title=f"Audio Restoration Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "restoration" else ""), 
+                value="restoration"
+            ),
+            questionary.Choice(
+                title=f"Vocal Brightness Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "brightness" else ""), 
+                value="brightness"
+            ),
+        ]
 
-    default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
+        default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
 
-    profile = questionary.select(
-        "Review recommendations and select your target curve profile:",
-        choices=profile_options,
-        default=profile_options[default_idx]
-    ).ask()
+        selected_profile = questionary.select(
+            "Review recommendations and select your target curve profile:",
+            choices=profile_options,
+            default=profile_options[default_idx]
+        ).ask()
 
-    if not profile:
-        console.print(Align.center("[bold red]No profile selected. Halting Wizard.[/bold red]", width=UI_WIDTH))
-        raise typer.Exit()
+        if not selected_profile:
+            console.print(Align.center("[bold red]No profile selected. Halting Wizard.[/bold red]", width=UI_WIDTH))
+            raise typer.Exit()
+        profile = selected_profile
+    else:
+        profile = profile.lower()
+        console.print(Align.center(f"[yellow]Bypassing interactive menu using explicitly declared CLI flag: [bold]{PROFILE_DISPLAY_NAMES[profile]}[/bold][/yellow]\n", width=UI_WIDTH))
 
-    # 7. DELTA MATCHING MATRIX
+    # 8. DELTA MATCHING MATRIX
     target = TARGET_PROFILES[profile]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
@@ -245,7 +262,7 @@ def start():
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # 8. TWIN-EXPORT PRESENTATION ROUTING
+    # 9. TWIN-EXPORT PRESENTATION ROUTING
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
@@ -259,7 +276,7 @@ def start():
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # 9. CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE
+    # 10. CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE
     eq_table = Table(
         title="\n[bold]Generated Correction Curve Layout[/bold]", 
         title_justify="left",
@@ -292,11 +309,11 @@ def start():
             
         eq_table.add_row(freq_label, center_slider, gain_label)
 
-    # 10. BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT
+    # 11. BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
-    dashboard_elements.append(f"📥 [bold]Input File:[/bold]     {chosen_file} (Left Channel Isolated)")
+    dashboard_elements.append(f"📥 [bold]Input File:[/bold]     {chosen_file} " + ("[dim](Stereo Downmixed)[/dim]" if is_stereo else "[dim](Native Mono)[/dim]"))
     dashboard_elements.append(f"💾 [bold]Target Preset:[/bold]  {PROFILE_DISPLAY_NAMES[profile]}")
     
     clipping_status = f"[bold red]High Risk ({clipping_pct:.2f}% detected)[/bold red]" if clipping_pct > 0.5 else f"Minimal ({clipping_pct:.2f}% detected)"
