@@ -12,6 +12,7 @@ from rich.console import Console, Group
 from rich.panel import Panel
 from rich.tree import Tree
 from rich.align import Align
+from rich.table import Table
 
 # --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -34,7 +35,7 @@ INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
 SAMPLE_RATE = 44100
-UI_WIDTH = 80  # Fixed character width layout constraint for perfect centering
+UI_WIDTH = 80  # Strict bounding width for standalone widget feel
 
 TARGET_PROFILES = {
     "podcast": [
@@ -77,7 +78,6 @@ def build_audacity_xml(frequencies, gains) -> str:
     return ET.tostring(root, encoding="utf-8").decode("utf-8")
 
 def scan_workspace():
-    """Scans folders and prints a beautifully centered directory layout block."""
     initialize_workspace()
     valid_extensions = ('.mp3', '.m4a', '.wav', '.flac')
     files = [f for f in os.listdir(INPUT_DIR) if f.lower().endswith(valid_extensions)]
@@ -96,7 +96,6 @@ def scan_workspace():
     
     if not files:
         input_branch.add("[bold red]Empty. Add single-voice tracks to continue.[/bold red]")
-        # Bundle and center initialization elements
         console.print(Align.center(Group(header_panel, tree), width=UI_WIDTH))
         return None
 
@@ -122,7 +121,6 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     note_msg = "\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n"
     console.print(Align.center(note_msg, width=UI_WIDTH))
     
-    # --- ARROW KEY SELECTION ENGINE ---
     chosen_file = questionary.select(
         "Select the track to process (Use Arrow Keys, press Enter):",
         choices=files
@@ -193,15 +191,45 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # --- STEP 6: DISCRETE ACOUSTIC BAND INTERPOLATION ---
-    bands_config = [
-        {"freq": 80, "label": "Low-Bass  (80 Hz) ", "pos": "Body", "neg": "Rumble Cut"},
-        {"freq": 200, "label": "Low-Mids  (200 Hz)", "pos": "Warmth Lift", "neg": "Mud Cleanup"},
-        {"freq": 3000, "label": "Presence  (3 kHz) ", "pos": "Clarity", "neg": "Bite Reduction"},
-        {"freq": 6000, "label": "Sibilance (6 kHz) ", "pos": "Air/Shine", "neg": "De-essing"},
-    ]
+    # --- STEP 6: CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE ---
+    # Renders a comprehensive discrete band chart matching the uploaded layout reference
+    eq_table = Table(
+        title="\n[bold]Generated Correction Curve Layout[/bold]", 
+        title_justify="left",
+        box=None, 
+        width=UI_WIDTH - 4,
+        padding=(0, 1)
+    )
+    eq_table.add_column("Frequency Node", justify="right", style="dim", width=16)
+    eq_table.add_column("Cuts (-9dB)         [bold white]0 dB[/bold white]         (+6dB) Boosts", justify="center", width=42)
+    eq_table.add_column("Gain Delta", justify="left", width=12)
 
-    # --- BUILD COMPONENT LINES FOR CENTERING ---
+    for f, g in zip(export_freqs, export_gains):
+        freq_label = f"{f} Hz" if f < 1000 else f"{f/1000:.1f} kHz"
+        
+        # Scale block multipliers to map cleanly within our layout parameters
+        max_left_blocks = 18
+        max_right_blocks = 12
+        
+        if g < 0:
+            bar_len = min(int(abs(g) * 2), max_left_blocks)
+            bar_graphic = "█" * bar_len
+            # Left-aligned inside the cut half of the slider grid
+            center_slider = f"[bold magenta]{bar_graphic:>18}[/bold magenta]┼{' ' * 12}"
+            gain_label = f"[bold red]{g:+.1f} dB[/bold red]"
+        elif g > 0:
+            bar_len = min(int(g * 2), max_right_blocks)
+            bar_graphic = "█" * bar_len
+            # Right-aligned inside the boost half of the slider grid
+            center_slider = f"{' ' * 18}┼[bold cyan]{bar_graphic:<12}[/bold cyan]"
+            gain_label = f"[bold green]{g:+.1f} dB[/bold green]"
+        else:
+            center_slider = f"{' ' * 18}┼{' ' * 12}"
+            gain_label = f"[dim]0.0 dB[/dim]"
+            
+        eq_table.add_row(freq_label, center_slider, gain_label)
+
+    # --- BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT ---
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
@@ -210,23 +238,12 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     
     clipping_status = f"[bold red]High Risk ({clipping_pct:.2f}% detected)[/bold red]" if clipping_pct > 0.5 else f"Minimal ({clipping_pct:.2f}% detected)"
     dashboard_elements.append(f"🚨 [bold]Clipping Risk:[/bold]  {clipping_status}")
-    dashboard_elements.append("\n[bold]Generated Correction Curve Layout:[/bold]")
     
-    for band in bands_config:
-        gain_val = float(np.interp(band["freq"], fft_freqs, smoothed_delta))
-        bar_units = int(abs(gain_val) * 2)
-        bar_graphic = "█" * bar_units
-        
-        if gain_val >= 0:
-            color = "green"
-            tag = band["pos"]
-        else:
-            color = "red"
-            tag = band["neg"]
-            
-        dashboard_elements.append(f" {band['label']} │ [{color}]{bar_graphic:<20}[/{color}] {gain_val:+.1f} dB ({tag})")
-
-    dashboard_elements.append(f"\n[bold green]✓[/bold green] Local backup generated: [cyan]{local_out_path}[/cyan]")
+    # Append the discrete multi-band table directly inside the group render
+    dashboard_elements.append(eq_table)
+    dashboard_elements.append("") # Spacer line
+    
+    dashboard_elements.append(f"[bold green]✓[/bold green] Local backup generated: [cyan]{local_out_path}[/cyan]")
     if injected_successfully:
         dashboard_elements.append(f"[bold green]✓[/bold green] Direct Inject Successful! Audacity preset folder updated.")
         dashboard_elements.append(f"\n🧙‍♂️ [bold magenta]Wizard Tip:[/bold magenta] Open Audacity, navigate to [yellow]Effects -> Filter Curve EQ[/yellow],")
@@ -235,7 +252,7 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         dashboard_elements.append(f"⚠️ [yellow]Could not write direct preset to AppData folder. Please manually load the XML from the backup folder.[/yellow]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
 
-    # Render the entire summary payload as a perfectly bounded, centered terminal block
+    # Render the consolidated structural blueprint block onto the terminal screen
     console.print(Align.center(Group(*dashboard_elements), width=UI_WIDTH))
 
 if __name__ == "__main__":
