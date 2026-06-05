@@ -165,55 +165,66 @@ def start():
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
         fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2048)
 
-    # 5. INTELLIGENT PROFILE RECOMMENDATION ENGINE
-    # Analyze raw frequency distribution trends to pitch the best workflow profile
-    low_mask = fft_freqs < 150
-    mid_high_mask = (fft_freqs >= 1000) & (fft_freqs <= 5000)
+    # 5. ADVANCED ACOUSTIC DIAGNOSTIC MATRIX
+    # Isolate spectral bands using real audio engineering boundary logic
+    sub_bass_mask = fft_freqs < 80                  # True Sub-Bass/Rumble pocket
+    vocal_core_mask = (fft_freqs >= 200) & (fft_freqs <= 1000) # Core power of human speech
+    presence_mask = (fft_freqs >= 2000) & (fft_freqs <= 6000)  # Articulation/Clarity pocket
     
-    low_energy = np.mean(ltas[low_mask]) if np.any(low_mask) else -100
-    mid_high_energy = np.mean(ltas[mid_high_mask]) if np.any(mid_high_mask) else -100
+    sub_bass_energy = np.mean(ltas[sub_bass_mask]) if np.any(sub_bass_mask) else -100
+    vocal_core_energy = np.mean(ltas[vocal_core_mask]) if np.any(vocal_core_mask) else -100
+    presence_energy = np.mean(ltas[presence_mask]) if np.any(presence_mask) else -100
     
-    if low_energy > -22.0:
+    # Calculate relative deltas to neutralize track normalization differences
+    rumble_delta = sub_bass_energy - vocal_core_energy
+    muffle_delta = vocal_core_energy - presence_energy
+    
+    findings = []
+    recommended_profile = "podcast" # Default clean baseline
+    
+    if rumble_delta > -15.0:
+        findings.append("⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high relative to the vocal core (potential HVAC or stand noise).")
+    if muffle_delta > 25.0:
+        findings.append("⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss relative to vocal body power.")
+        
+    # Priority Tiebreaker Sorting Logic
+    if "⚠️ [bold red]Low-End Rumble Detected:[/bold red] Sub-bass energy is dangerously high relative to the vocal core (potential HVAC or stand noise)." in findings:
         recommended_profile = "restoration"
-        rec_reason = "High sub-bass rumble or environmental mud detected"
-    elif mid_high_energy < -42.0:
+    elif "⚠️ [bold yellow]Muffled Highs Detected:[/bold yellow] Significant presence and articulation loss relative to vocal body power." in findings:
         recommended_profile = "brightness"
-        rec_reason = "Recessed mid-range presence or muffled high-end details"
-    else:
-        recommended_profile = "podcast"
-        rec_reason = "Balanced acoustic signature detected; standard vocal warming suggested"
+    
+    if not findings:
+        findings.append("✅ No severe acoustic environmental issues found. Frequency spread is balanced.")
 
-    # Display the recommendation report cleanly inside the centered boundary width
-    rec_box = [
-        "",
-        f"📋 [bold]Acoustic Diagnostic Report:[/bold]",
-        f"  Acoustic Analysis: [dim]{rec_reason}.[/dim]",
-        f"  Recommended target: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]",
-        ""
-    ]
+    # Render Report Dashboard Summary Window
+    rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
+    for finding in findings:
+        rec_box.append(f"  {finding}")
+    rec_box.append(f"  Wizard Recommended Profile: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]")
+    rec_box.append("")
+    
     console.print(Align.center(Group(*rec_box), width=UI_WIDTH))
 
-    # 6. INTERACTIVE SELECTION MENU
+    # 6. INTERACTIVE SELECT ENGINE (User keeps total creative authority)
     profile_options = [
         questionary.Choice(
-            title=f"Podcast Warmth Mode" + (" 🌟 (Recommended)" if recommended_profile == "podcast" else ""), 
+            title=f"Podcast Warmth Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "podcast" else ""), 
             value="podcast"
         ),
         questionary.Choice(
-            title=f"Audio Restoration Mode" + (" 🌟 (Recommended)" if recommended_profile == "restoration" else ""), 
+            title=f"Audio Restoration Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "restoration" else ""), 
             value="restoration"
         ),
         questionary.Choice(
-            title=f"Vocal Brightness Mode" + (" 🌟 (Recommended)" if recommended_profile == "brightness" else ""), 
+            title=f"Vocal Brightness Mode" + (" 🌟 (Wizard Choice)" if recommended_profile == "brightness" else ""), 
             value="brightness"
         ),
     ]
 
-    # Map default choice selection directly to the recommended profile index row
     default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
 
     profile = questionary.select(
-        "Select the target processing optimization curve profile:",
+        "Review recommendations and select your target curve profile:",
         choices=profile_options,
         default=profile_options[default_idx]
     ).ask()
