@@ -7,7 +7,9 @@ import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
-import librosa
+import soundfile as sf
+import subprocess
+import struct
 import typer
 import questionary
 from rich.console import Console, Group
@@ -18,9 +20,6 @@ from rich.table import Table
 from rich import box
 
 # --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
-# warnings.filterwarnings("ignore", category=FutureWarning)
-warnings.filterwarnings("ignore", category=UserWarning, module="librosa")
-warnings.filterwarnings("ignore", category=UserWarning, module="audioread")
 
 # Force UTF-8 output encoding for Windows console (fixes emoji/Unicode in compiled exe)
 if sys.stdout.encoding != 'utf-8':
@@ -102,6 +101,125 @@ def build_audacity_xml(frequencies, gains) -> str:
     tree = ET.ElementTree(root)
     ET.indent(tree, space="    ", level=0)
     return ET.tostring(root, encoding="utf-8").decode("utf-8")
+
+# ────────────────────────────────────────────────────────────────────────
+# --- NATIVE AUDIO PROCESSING FUNCTIONS (librosa-free replacements) ---
+# ────────────────────────────────────────────────────────────────────────
+
+def get_audio_duration(file_path: str) -> float:
+    """Replaces librosa.get_duration() — reads file metadata via soundfile."""
+    try:
+        info = sf.info(file_path)
+        return info.duration
+    except Exception:
+        # Fallback for compressed formats (mp3, m4a) soundfile can't read natively
+        # Use ffprobe (bundled via static_ffmpeg) to extract duration
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", file_path],
+            capture_output=True, text=True
+        )
+        return float(result.stdout.strip())
+
+
+def load_audio(file_path: str, sr: int, mono: bool = True,
+               offset: float = 0.0, duration: float = None) -> tuple:
+    """
+    Replaces librosa.load() — decodes audio via ffmpeg into raw PCM,
+    then reads with soundfile. Handles mp3, m4a, wav, flac universally.
+    """
+    ffmpeg_cmd = [
+        "ffmpeg", "-v", "error",
+        "-ss", str(offset),
+        "-i", file_path,
+    ]
+    if duration is not None:
+        ffmpeg_cmd += ["-t", str(duration)]
+
+    ffmpeg_cmd += [
+        "-f", "f32le",          # 32-bit float PCM output
+        "-ar", str(sr),         # Resample to target sample rate
+        "-ac", "1" if mono else "2",  # Channel count
+        "pipe:1"                # Stream to stdout
+    ]
+
+    result = subprocess.run(ffmpeg_cmd, capture_output=True)
+    audio = np.frombuffer(result.stdout, dtype=np.float32)
+
+    if not mono:
+        audio = audio.reshape(-1, 2).T  # Shape: (channels, samples)
+
+    return audio, sr
+
+
+def effects_split(audio: np.ndarray, top_db: float,
+                  frame_length: int, hop_length: int) -> np.ndarray:
+    """
+    Replaces librosa.effects.split() — detects non-silent intervals
+    using RMS energy per frame against a dB threshold.
+    """
+    # Compute RMS energy per frame
+    num_frames = 1 + (len(audio) - frame_length) // hop_length
+    rms = np.array([
+        np.sqrt(np.mean(audio[i * hop_length: i * hop_length + frame_length] ** 2))
+        for i in range(num_frames)
+    ])
+
+    # Convert RMS to dB, avoid log(0)
+    ref = np.max(rms) if np.max(rms) > 0 else 1.0
+    rms_db = 20.0 * np.log10(np.maximum(rms, 1e-10) / ref)
+
+    # Boolean mask of active (non-silent) frames
+    active = rms_db > -top_db
+
+    # Convert frame-level mask back to sample-level intervals
+    intervals = []
+    in_segment = False
+    start_sample = 0
+    for i, is_active in enumerate(active):
+        sample_pos = i * hop_length
+        if is_active and not in_segment:
+            start_sample = sample_pos
+            in_segment = True
+        elif not is_active and in_segment:
+            intervals.append([start_sample, sample_pos])
+            in_segment = False
+    if in_segment:
+        intervals.append([start_sample, len(audio)])
+
+    return np.array(intervals, dtype=int) if intervals else np.array([], dtype=int).reshape(0, 2)
+
+
+def compute_stft_ltas(audio: np.ndarray, n_fft: int,
+                      hop_length: int, sr: int) -> tuple:
+    """
+    Replaces librosa.stft() + librosa.amplitude_to_db() + librosa.fft_frequencies().
+    Returns (ltas_db, fft_freqs) — the Long-Term Average Spectrum in dBFS.
+    """
+    # Build Hann window
+    window = np.hanning(n_fft)
+
+    # Frame the signal
+    num_frames = 1 + (len(audio) - n_fft) // hop_length
+    frames = np.array([
+        audio[i * hop_length: i * hop_length + n_fft] * window
+        for i in range(num_frames)
+    ])
+
+    # FFT magnitude spectrum — only positive frequencies
+    magnitudes = np.abs(np.fft.rfft(frames, n=n_fft))  # Shape: (frames, n_fft//2 + 1)
+
+    # Long-term average across all frames
+    mean_magnitude = np.mean(magnitudes, axis=0)
+
+    # Convert to dB relative to max
+    ref = np.max(mean_magnitude) if np.max(mean_magnitude) > 0 else 1.0
+    ltas_db = 20.0 * np.log10(np.maximum(mean_magnitude, 1e-10) / ref)
+
+    # Frequency bin centres
+    fft_freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+
+    return ltas_db, fft_freqs
 
 def scan_workspace():
     initialize_workspace()
@@ -190,23 +308,24 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     try:
         # A. TIMELINE SPLICING & INGESTION BLOCK
         with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
-            total_duration = librosa.get_duration(path=str(file_path))
-            
+            total_duration = get_audio_duration(str(file_path))
+
             if total_duration < MIN_REQUIRED_DURATION:
                 raise ValueError(f"Track length ({total_duration:.2f}s) is below analytical floor ({MIN_REQUIRED_DURATION}s).")
-            
-            probe_clip, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.1)
+
+            probe_clip, _ = load_audio(str(file_path), sr=SAMPLE_RATE, mono=False, duration=0.1)
             is_stereo = probe_clip.ndim > 1 and probe_clip.shape[0] > 1
-            
+
             if total_duration > 90:
                 timeline_slice_anchors = np.linspace(0, total_duration - 9, num=10)
                 segments = []
                 for start_time in timeline_slice_anchors:
-                    seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True, offset=start_time, duration=9)
+                    seg, _ = load_audio(str(file_path), sr=SAMPLE_RATE, mono=True,
+                                        offset=start_time, duration=9)
                     segments.append(seg)
                 audio_data = np.concatenate(segments)
             else:
-                audio_data, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=True)
+                audio_data, _ = load_audio(str(file_path), sr=SAMPLE_RATE, mono=True)
 
         # B. CLIPPING VERIFICATION MATRIX
         clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
@@ -214,21 +333,20 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
         # C. SPECTRAL ANALYSIS & SPEECH DETECTION RUNTIME
         with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
-            speech_activity_intervals = librosa.effects.split(
-                audio_data, 
-                top_db=SILENCE_THRESHOLD_DB, 
-                frame_length=N_FFT, 
+            speech_activity_intervals = effects_split(
+                audio_data,
+                top_db=SILENCE_THRESHOLD_DB,
+                frame_length=N_FFT,
                 hop_length=HOP_LENGTH
             )
-            
+
             if len(speech_activity_intervals) == 0:
                 raise ValueError("No active human speech frames detected. Verify input file is not dead silence.")
-                
+
             voiced_frames = np.concatenate([audio_data[start:end] for start, end in speech_activity_intervals])
-                
-            stft = np.abs(librosa.stft(voiced_frames, n_fft=N_FFT, hop_length=HOP_LENGTH))
-            ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
-            fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=N_FFT)
+
+            ltas, fft_freqs = compute_stft_ltas(voiced_frames, n_fft=N_FFT,
+                                                hop_length=HOP_LENGTH, sr=SAMPLE_RATE)
 
         # D. DIAGNOSTIC MATRIX EVALUATION BLOCK
         sub_bass_mask = fft_freqs < 80                  
