@@ -24,7 +24,6 @@ static_ffmpeg.add_paths()
 app = typer.Typer(rich_markup_mode="rich")
 console = Console()
 
-# --- COMPILATION SAFE PATHING ---
 if getattr(sys, 'frozen', False):
     EXE_BASE_DIR = Path(sys.executable).parent
 else:
@@ -35,7 +34,7 @@ INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
 SAMPLE_RATE = 44100
-UI_WIDTH = 80  # Strict bounding width for standalone widget feel
+UI_WIDTH = 80
 
 TARGET_PROFILES = {
     "podcast": [
@@ -108,7 +107,7 @@ def scan_workspace():
     return files
 
 @app.command()
-def start(profile: str = typer.Option("podcast", help="Target curve: podcast, restoration, brightness")):
+def start():
     """
     EQ Wizard - Acoustic Optimization Pipeline Interface
     """
@@ -121,6 +120,7 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     note_msg = "\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n"
     console.print(Align.center(note_msg, width=UI_WIDTH))
     
+    # 1. CHOOSE TRACK
     chosen_file = questionary.select(
         "Select the track to process (Use Arrow Keys, press Enter):",
         choices=files
@@ -132,7 +132,7 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
 
     file_path = INPUT_DIR / chosen_file
     
-    # --- STEP 1: LOAD & TIME SLICE ---
+    # 2. LOAD & TIME SLICE
     with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
         total_duration = librosa.get_duration(path=str(file_path))
         
@@ -147,11 +147,11 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
             seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False)
             audio_data = seg[0] if seg.ndim > 1 else seg
 
-    # --- STEP 2: CHECK FOR CLIPPING ---
+    # 3. CHECK FOR CLIPPING
     clipping_samples = np.sum(np.abs(audio_data) >= 0.99)
     clipping_pct = (clipping_samples / len(audio_data)) * 100
 
-    # --- STEP 3: SPECTRAL ANALYSIS ---
+    # 4. SPECTRAL ANALYSIS
     with console.status("[bold magenta]Running vectorized FFT mapping (LTAS)...[/bold magenta]", spinner="bouncingBar"):
         intervals = librosa.effects.split(audio_data, top_db=40, frame_length=2048, hop_length=512)
         
@@ -165,8 +165,65 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
         fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2048)
 
-    # --- STEP 4: DELTA MATCHING MATRIX ---
-    target = TARGET_PROFILES[profile.lower()]
+    # 5. INTELLIGENT PROFILE RECOMMENDATION ENGINE
+    # Analyze raw frequency distribution trends to pitch the best workflow profile
+    low_mask = fft_freqs < 150
+    mid_high_mask = (fft_freqs >= 1000) & (fft_freqs <= 5000)
+    
+    low_energy = np.mean(ltas[low_mask]) if np.any(low_mask) else -100
+    mid_high_energy = np.mean(ltas[mid_high_mask]) if np.any(mid_high_mask) else -100
+    
+    if low_energy > -22.0:
+        recommended_profile = "restoration"
+        rec_reason = "High sub-bass rumble or environmental mud detected"
+    elif mid_high_energy < -42.0:
+        recommended_profile = "brightness"
+        rec_reason = "Recessed mid-range presence or muffled high-end details"
+    else:
+        recommended_profile = "podcast"
+        rec_reason = "Balanced acoustic signature detected; standard vocal warming suggested"
+
+    # Display the recommendation report cleanly inside the centered boundary width
+    rec_box = [
+        "",
+        f"📋 [bold]Acoustic Diagnostic Report:[/bold]",
+        f"  Acoustic Analysis: [dim]{rec_reason}.[/dim]",
+        f"  Recommended target: [bold magenta]{PROFILE_DISPLAY_NAMES[recommended_profile]}[/bold magenta]",
+        ""
+    ]
+    console.print(Align.center(Group(*rec_box), width=UI_WIDTH))
+
+    # 6. INTERACTIVE SELECTION MENU
+    profile_options = [
+        questionary.Choice(
+            title=f"Podcast Warmth Mode" + (" 🌟 (Recommended)" if recommended_profile == "podcast" else ""), 
+            value="podcast"
+        ),
+        questionary.Choice(
+            title=f"Audio Restoration Mode" + (" 🌟 (Recommended)" if recommended_profile == "restoration" else ""), 
+            value="restoration"
+        ),
+        questionary.Choice(
+            title=f"Vocal Brightness Mode" + (" 🌟 (Recommended)" if recommended_profile == "brightness" else ""), 
+            value="brightness"
+        ),
+    ]
+
+    # Map default choice selection directly to the recommended profile index row
+    default_idx = 0 if recommended_profile == "podcast" else (1 if recommended_profile == "restoration" else 2)
+
+    profile = questionary.select(
+        "Select the target processing optimization curve profile:",
+        choices=profile_options,
+        default=profile_options[default_idx]
+    ).ask()
+
+    if not profile:
+        console.print(Align.center("[bold red]No profile selected. Halting Wizard.[/bold red]", width=UI_WIDTH))
+        raise typer.Exit()
+
+    # 7. DELTA MATCHING MATRIX
+    target = TARGET_PROFILES[profile]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
     
@@ -177,7 +234,7 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # --- STEP 5: TWIN-EXPORT PRESENTATION ROUTING ---
+    # 8. TWIN-EXPORT PRESENTATION ROUTING
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
     
@@ -191,8 +248,7 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # --- STEP 6: CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE ---
-    # Renders a comprehensive discrete band chart matching the uploaded layout reference
+    # 9. CONSTRUCT HIGH-FIDELITY GRAPHIC EQ TABLE
     eq_table = Table(
         title="\n[bold]Generated Correction Curve Layout[/bold]", 
         title_justify="left",
@@ -206,21 +262,17 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
 
     for f, g in zip(export_freqs, export_gains):
         freq_label = f"{f} Hz" if f < 1000 else f"{f/1000:.1f} kHz"
-        
-        # Scale block multipliers to map cleanly within our layout parameters
         max_left_blocks = 18
         max_right_blocks = 12
         
         if g < 0:
             bar_len = min(int(abs(g) * 2), max_left_blocks)
             bar_graphic = "█" * bar_len
-            # Left-aligned inside the cut half of the slider grid
             center_slider = f"[bold magenta]{bar_graphic:>18}[/bold magenta]┼{' ' * 12}"
             gain_label = f"[bold red]{g:+.1f} dB[/bold red]"
         elif g > 0:
             bar_len = min(int(g * 2), max_right_blocks)
             bar_graphic = "█" * bar_len
-            # Right-aligned inside the boost half of the slider grid
             center_slider = f"{' ' * 18}┼[bold cyan]{bar_graphic:<12}[/bold cyan]"
             gain_label = f"[bold green]{g:+.1f} dB[/bold green]"
         else:
@@ -229,19 +281,18 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
             
         eq_table.add_row(freq_label, center_slider, gain_label)
 
-    # --- BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT ---
+    # 10. BUILD WRAPPED COMPONENT LIST FOR LAYOUT ALIGNMENT
     dashboard_elements = []
     dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
     dashboard_elements.append(f"📥 [bold]Input File:[/bold]     {chosen_file} (Left Channel Isolated)")
-    dashboard_elements.append(f"💾 [bold]Target Preset:[/bold]  {PROFILE_DISPLAY_NAMES.get(profile.lower(), profile.upper())}")
+    dashboard_elements.append(f"💾 [bold]Target Preset:[/bold]  {PROFILE_DISPLAY_NAMES[profile]}")
     
     clipping_status = f"[bold red]High Risk ({clipping_pct:.2f}% detected)[/bold red]" if clipping_pct > 0.5 else f"Minimal ({clipping_pct:.2f}% detected)"
     dashboard_elements.append(f"🚨 [bold]Clipping Risk:[/bold]  {clipping_status}")
     
-    # Append the discrete multi-band table directly inside the group render
     dashboard_elements.append(eq_table)
-    dashboard_elements.append("") # Spacer line
+    dashboard_elements.append("")
     
     dashboard_elements.append(f"[bold green]✓[/bold green] Local backup generated: [cyan]{local_out_path}[/cyan]")
     if injected_successfully:
@@ -252,7 +303,6 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         dashboard_elements.append(f"⚠️ [yellow]Could not write direct preset to AppData folder. Please manually load the XML from the backup folder.[/yellow]")
     dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
 
-    # Render the consolidated structural blueprint block onto the terminal screen
     console.print(Align.center(Group(*dashboard_elements), width=UI_WIDTH))
 
 if __name__ == "__main__":
