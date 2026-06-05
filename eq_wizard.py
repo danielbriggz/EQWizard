@@ -153,9 +153,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     file_path = INPUT_DIR / chosen_file
     
-    # ────────────────────────────────────────────────────────────────────────
-    # --- ANCHOR SCOPE DEFAULTS (Defensive Guard Against Flow Refactoring) ---
-    # ────────────────────────────────────────────────────────────────────────
+    # --- ANCHOR SCOPE DEFAULTS ---
     is_stereo = False
     clipping_pct = 0.0
     findings = []
@@ -163,9 +161,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     ltas = np.array([])
     fft_freqs = np.array([])
     
-    # ────────────────────────────────────────────────────────────────────────
     # --- GLOBAL AUDIO PROCESSING SAFETY PERIMETER ---
-    # ────────────────────────────────────────────────────────────────────────
     try:
         # A. TIMELINE SPLICING & INGESTION BLOCK
         with console.status("[bold magenta]Slicing timeline and verifying codecs...[/bold magenta]", spinner="bouncingBar"):
@@ -252,9 +248,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         console.print(Align.center(processing_error, width=UI_WIDTH))
         raise typer.Exit(1)
 
-    # ────────────────────────────────────────────────────────────────────────
     # --- PRESENTATION & INTERACTIVE MENU LAYERS ---
-    # ────────────────────────────────────────────────────────────────────────
     rec_box = ["", f"📋 [bold]Acoustic Diagnostic Report for {chosen_file}:[/bold]"]
     for finding in findings:
         rec_box.append(f"  {finding}")
@@ -321,7 +315,13 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # --- GRAPHIC VISUAL EQ TABLE ---
+    # ────────────────────────────────────────────────────────────────────────
+    # --- RIGID TRACKING SYMMETRICAL STEREO METER GRAPH ENGINE ---
+    # ────────────────────────────────────────────────────────────────────────
+    # Standardized matching widths directly mapped to header bounds to prevent wrapping
+    MAX_BLOCKS = 12
+    header_visual = f"[bold red]{'Cuts (-9dB)':>12}[/bold red]│[bold cyan]{'(+6dB) Boosts':<12}[/bold cyan]"
+    
     eq_table = Table(
         title="\n[bold]Generated Correction Curve Layout[/bold]", 
         title_justify="left",
@@ -330,28 +330,32 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         padding=(0, 1)
     )
     eq_table.add_column("Frequency Node", justify="right", style="dim", width=16)
-    eq_table.add_column("Cuts (-9dB)         [bold white]0 dB[/bold white]         (+6dB) Boosts", justify="center", width=42)
+    eq_table.add_column(header_visual, justify="center", width=25)
     eq_table.add_column("Gain Delta", justify="left", width=12)
 
     for f, g in zip(export_freqs, export_gains):
         freq_label = f"{f} Hz" if f < 1000 else f"{f/1000:.1f} kHz"
-        max_left_blocks = 18
-        max_right_blocks = 12
         
         if g < 0:
-            bar_len = min(int(abs(g) * 2), max_left_blocks)
-            bar_graphic = "█" * bar_len
-            center_slider = f"[bold magenta]{bar_graphic:>18}[/bold magenta]┼{' ' * 12}"
+            # Symmetrical scale leftward against absolute floor (-9.0 dB)
+            num_blocks = min(int(round(abs(g) / abs(CLAMP_MIN_GAIN) * MAX_BLOCKS)), MAX_BLOCKS)
+            # Extends left from the center column line
+            left_side = f"[dim]{'░' * (MAX_BLOCKS - num_blocks)}[/dim][bold red]{'█' * num_blocks}[/bold red]"
+            right_side = f"[dim]{'░' * MAX_BLOCKS}[/dim]"
             gain_label = f"[bold red]{g:+.1f} dB[/bold red]"
         elif g > 0:
-            bar_len = min(int(g * 2), max_right_blocks)
-            bar_graphic = "█" * bar_len
-            center_slider = f"{' ' * 18}┼[bold cyan]{bar_graphic:<12}[/bold cyan]"
+            # Symmetrical scale rightward against absolute ceiling (+6.0 dB)
+            num_blocks = min(int(round(g / CLAMP_MAX_GAIN * MAX_BLOCKS)), MAX_BLOCKS)
+            # Extends right from the center column line
+            left_side = f"[dim]{'░' * MAX_BLOCKS}[/dim]"
+            right_side = f"[bold cyan]{'█' * num_blocks}[/bold cyan][dim]{'░' * (MAX_BLOCKS - num_blocks)}[/dim]"
             gain_label = f"[bold green]{g:+.1f} dB[/bold green]"
         else:
-            center_slider = f"{' ' * 18}┼{' ' * 12}"
+            left_side = f"[dim]{'░' * MAX_BLOCKS}[/dim]"
+            right_side = f"[dim]{'░' * MAX_BLOCKS}[/dim]"
             gain_label = f"[dim]0.0 dB[/dim]"
             
+        center_slider = f"{left_side}│{right_side}"
         eq_table.add_row(freq_label, center_slider, gain_label)
 
     # --- SYSTEM SUMMARY STATUS TERMINAL DASHBOARD ---
