@@ -8,9 +8,10 @@ import numpy as np
 import librosa
 import typer
 import questionary
-from rich.console import Console
+from rich.console import Console, Group
 from rich.panel import Panel
 from rich.tree import Tree
+from rich.align import Align
 
 # --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -33,6 +34,7 @@ INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
 SAMPLE_RATE = 44100
+UI_WIDTH = 80  # Fixed character width layout constraint for perfect centering
 
 TARGET_PROFILES = {
     "podcast": [
@@ -56,12 +58,10 @@ PROFILE_DISPLAY_NAMES = {
 }
 
 def initialize_workspace():
-    """Dynamically initializes the sandboxed working project folders on startup."""
     for folder in [BASE_DIR, INPUT_DIR, OUTPUT_DIR]:
         folder.mkdir(parents=True, exist_ok=True)
 
 def get_audacity_presets_path() -> Path:
-    """Locates the native local Windows AppData Audacity configuration profile directory."""
     if platform.system() == "Windows":
         preset_path = Path(os.path.expandvars(r"%APPDATA%\audacity\Presets"))
         preset_path.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,6 @@ def get_audacity_presets_path() -> Path:
     return None
 
 def build_audacity_xml(frequencies, gains) -> str:
-    """Generates the precise mathematical XML point structure parsed by Audacity."""
     root = ET.Element("filtercurve_en")
     for f, g in zip(frequencies, gains):
         ET.SubElement(root, "point", f=f"{float(f):.1f}", d=f"{float(g):.1f}")
@@ -78,17 +77,18 @@ def build_audacity_xml(frequencies, gains) -> str:
     return ET.tostring(root, encoding="utf-8").decode("utf-8")
 
 def scan_workspace():
-    """Scans raw file folders and prints the interactive directory mapping blueprint."""
+    """Scans folders and prints a beautifully centered directory layout block."""
     initialize_workspace()
     valid_extensions = ('.mp3', '.m4a', '.wav', '.flac')
     files = [f for f in os.listdir(INPUT_DIR) if f.lower().endswith(valid_extensions)]
     
-    console.print(Panel(
+    header_panel = Panel(
         "[bold magenta]Wizard Workspace Initialized[/bold magenta] 🧙‍♂️✨\n"
         "Drop raw audio tracks into [yellow]EQ Wizard/input/[/yellow]\n"
         "Your Audacity XML curves will automatically generate in [green]EQ Wizard/output/[/green]",
-        border_style="magenta"
-    ))
+        border_style="magenta",
+        width=UI_WIDTH
+    )
     
     tree = Tree(f"📁 [bold magenta]EQ Wizard/[/bold magenta]")
     input_branch = tree.add(f"📥 [bold yellow]input/[/bold yellow] ({len(files)} tracks found)")
@@ -96,7 +96,8 @@ def scan_workspace():
     
     if not files:
         input_branch.add("[bold red]Empty. Add single-voice tracks to continue.[/bold red]")
-        console.print(tree)
+        # Bundle and center initialization elements
+        console.print(Align.center(Group(header_panel, tree), width=UI_WIDTH))
         return None
 
     for file in files:
@@ -104,20 +105,22 @@ def scan_workspace():
         size_mb = os.path.getsize(file_path) / (1024 * 1024)
         input_branch.add(f"📄 [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
         
-    console.print(tree)
+    console.print(Align.center(Group(header_panel, tree), width=UI_WIDTH))
     return files
 
 @app.command()
-def start(profile: str = typer.Option("podcast", help="Target processing optimization curve profile: podcast, restoration, brightness")):
+def start(profile: str = typer.Option("podcast", help="Target curve: podcast, restoration, brightness")):
     """
     EQ Wizard - Acoustic Optimization Pipeline Interface
     """
     files = scan_workspace()
     if not files:
-        console.print("\n[yellow]💡 Standing by. Place an audio file in the input directory and re-run.[/yellow]\n")
+        standby_msg = "\n[yellow]💡 Standing by. Place an audio file in the input directory and re-run.[/yellow]\n"
+        console.print(Align.center(standby_msg, width=UI_WIDTH))
         raise typer.Exit()
         
-    console.print("\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n")
+    note_msg = "\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n"
+    console.print(Align.center(note_msg, width=UI_WIDTH))
     
     # --- ARROW KEY SELECTION ENGINE ---
     chosen_file = questionary.select(
@@ -126,7 +129,7 @@ def start(profile: str = typer.Option("podcast", help="Target processing optimiz
     ).ask()
 
     if not chosen_file:
-        console.print("[bold red]No file selected. Halting Wizard.[/bold red]")
+        console.print(Align.center("[bold red]No file selected. Halting Wizard.[/bold red]", width=UI_WIDTH))
         raise typer.Exit()
 
     file_path = INPUT_DIR / chosen_file
@@ -155,7 +158,7 @@ def start(profile: str = typer.Option("podcast", help="Target processing optimiz
         intervals = librosa.effects.split(audio_data, top_db=40, frame_length=2048, hop_length=512)
         
         if len(intervals) == 0:
-            console.print("[bold red]Error: No active human speech detected in the track frames.[/bold red]")
+            console.print(Align.center("[bold red]Error: No active human speech detected in the track frames.[/bold red]", width=UI_WIDTH))
             raise typer.Exit()
             
         voiced_frames = np.concatenate([audio_data[start:end] for start, end in intervals])
@@ -191,7 +194,6 @@ def start(profile: str = typer.Option("podcast", help="Target processing optimiz
         injected_successfully = True
 
     # --- STEP 6: DISCRETE ACOUSTIC BAND INTERPOLATION ---
-    # Sampling localized values closest to targeted auditory bands for graphical layout representation
     bands_config = [
         {"freq": 80, "label": "Low-Bass  (80 Hz) ", "pos": "Body", "neg": "Rumble Cut"},
         {"freq": 200, "label": "Low-Mids  (200 Hz)", "pos": "Warmth Lift", "neg": "Mud Cleanup"},
@@ -199,16 +201,16 @@ def start(profile: str = typer.Option("podcast", help="Target processing optimiz
         {"freq": 6000, "label": "Sibilance (6 kHz) ", "pos": "Air/Shine", "neg": "De-essing"},
     ]
 
-    # --- GRAPHICAL DASHBOARD RENDERING ---
-    console.print("\n[bold green]Processing Complete! 🎉[/bold green]")
-    console.print("────────────────────────────────────────────────────────────────────────")
-    console.print(f"📥 [bold]Input File:[/bold]     {chosen_file} (Left Channel Isolated)")
-    console.print(f"💾 [bold]Target Preset:[/bold]  {PROFILE_DISPLAY_NAMES.get(profile.lower(), profile.upper())}")
+    # --- BUILD COMPONENT LINES FOR CENTERING ---
+    dashboard_elements = []
+    dashboard_elements.append("[bold green]Processing Complete! 🎉[/bold green]")
+    dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
+    dashboard_elements.append(f"📥 [bold]Input File:[/bold]     {chosen_file} (Left Channel Isolated)")
+    dashboard_elements.append(f"💾 [bold]Target Preset:[/bold]  {PROFILE_DISPLAY_NAMES.get(profile.lower(), profile.upper())}")
     
     clipping_status = f"[bold red]High Risk ({clipping_pct:.2f}% detected)[/bold red]" if clipping_pct > 0.5 else f"Minimal ({clipping_pct:.2f}% detected)"
-    console.print(f"🚨 [bold]Clipping Risk:[/bold]  {clipping_status}")
-    
-    console.print("\n[bold]Generated Correction Curve Layout:[/bold]")
+    dashboard_elements.append(f"🚨 [bold]Clipping Risk:[/bold]  {clipping_status}")
+    dashboard_elements.append("\n[bold]Generated Correction Curve Layout:[/bold]")
     
     for band in bands_config:
         gain_val = float(np.interp(band["freq"], fft_freqs, smoothed_delta))
@@ -222,16 +224,19 @@ def start(profile: str = typer.Option("podcast", help="Target processing optimiz
             color = "red"
             tag = band["neg"]
             
-        console.print(f" {band['label']} │ [{color}]{bar_graphic:<20}[/{color}] {gain_val:+.1f} dB ({tag})")
+        dashboard_elements.append(f" {band['label']} │ [{color}]{bar_graphic:<20}[/{color}] {gain_val:+.1f} dB ({tag})")
 
-    console.print(f"\n[bold green]✓[/bold green] Local backup generated: [cyan]{local_out_path}[/cyan]")
+    dashboard_elements.append(f"\n[bold green]✓[/bold green] Local backup generated: [cyan]{local_out_path}[/cyan]")
     if injected_successfully:
-        console.print(f"[bold green]✓[/bold green] Direct Inject Successful! Audacity preset folder updated.")
-        console.print(f"\n🧙‍♂️ [bold magenta]Wizard Tip:[/bold magenta] Open Audacity, navigate to [yellow]Effects -> Filter Curve EQ[/yellow],")
-        console.print(f"click [yellow]\"Manage\" -> \"Presets\"[/yellow], and your new [yellow]\"{preset_title}\"[/yellow] will be waiting for you!")
+        dashboard_elements.append(f"[bold green]✓[/bold green] Direct Inject Successful! Audacity preset folder updated.")
+        dashboard_elements.append(f"\n🧙‍♂️ [bold magenta]Wizard Tip:[/bold magenta] Open Audacity, navigate to [yellow]Effects -> Filter Curve EQ[/yellow],")
+        dashboard_elements.append(f"click [yellow]\"Manage\" -> \"Presets\"[/yellow], and your new [yellow]\"{preset_title}\"[/yellow] will be waiting for you!")
     else:
-        console.print(f"⚠️ [yellow]Could not write direct preset to AppData folder. Please manually load the XML from the backup folder.[/yellow]")
-    console.print("────────────────────────────────────────────────────────────────────────\n")
+        dashboard_elements.append(f"⚠️ [yellow]Could not write direct preset to AppData folder. Please manually load the XML from the backup folder.[/yellow]")
+    dashboard_elements.append("────────────────────────────────────────────────────────────────────────")
+
+    # Render the entire summary payload as a perfectly bounded, centered terminal block
+    console.print(Align.center(Group(*dashboard_elements), width=UI_WIDTH))
 
 if __name__ == "__main__":
     app()
