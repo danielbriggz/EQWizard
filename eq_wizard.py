@@ -1,17 +1,24 @@
 import os
 import sys
 import platform
+import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
 import librosa
 import typer
+import questionary
 from rich.console import Console
 from rich.panel import Panel
 from rich.tree import Tree
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
-# Force static-ffmpeg to add itself to the system path before audio libraries load
+# --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
+# Keeps the terminal clean and user-friendly for your testers
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=UserWarning)
+
+# Force static-ffmpeg to register its binaries immediately
 import static_ffmpeg
 static_ffmpeg.add_paths()
 
@@ -19,8 +26,6 @@ app = typer.Typer(rich_markup_mode="rich")
 console = Console()
 
 # --- COMPILATION SAFE PATHING ---
-# Ensures that when compiled to an .exe, the folders are created next to the executable, 
-# not inside a hidden Windows temporary cache directory.
 if getattr(sys, 'frozen', False):
     EXE_BASE_DIR = Path(sys.executable).parent
 else:
@@ -32,7 +37,6 @@ OUTPUT_DIR = BASE_DIR / "output"
 
 SAMPLE_RATE = 44100
 
-# Industry-justified industry standard curves
 TARGET_PROFILES = {
     "podcast": [
         (20, -24.0), (100, -2.0), (150, 1.5), (500, -2.0), 
@@ -54,19 +58,18 @@ def initialize_workspace():
         folder.mkdir(parents=True, exist_ok=True)
 
 def get_audacity_presets_path() -> Path:
-    """Returns Windows local AppData Audacity path for direct injection."""
+    """Returns Windows local AppData Audacity path and forces creation if missing."""
     if platform.system() == "Windows":
-        return Path(os.path.expandvars(r"%APPDATA%\audacity\Presets"))
+        preset_path = Path(os.path.expandvars(r"%APPDATA%\audacity\Presets"))
+        preset_path.mkdir(parents=True, exist_ok=True)
+        return preset_path
     return None
 
-def build_audacity_xml(frequencies, gains, preset_name) -> str:
+def build_audacity_xml(frequencies, gains) -> str:
     """Generates the precise XML structure required by Audacity's Filter Curve EQ."""
     root = ET.Element("filtercurve_en")
-    # Control points required by Audacity configuration parser
     for f, g in zip(frequencies, gains):
         ET.SubElement(root, "point", f=f"{float(f):.1f}", d=f"{float(g):.1f}")
-    
-    # Return as a clean indented string
     tree = ET.ElementTree(root)
     ET.indent(tree, space="    ", level=0)
     return ET.tostring(root, encoding="utf-8").decode("utf-8")
@@ -103,7 +106,7 @@ def scan_workspace():
 @app.command()
 def start(profile: str = typer.Option("podcast", help="Target curve: podcast, restoration, brightness")):
     """
-    EQ Wizard Prototype Command Line UI
+    EQ Wizard Prototype - Main Entrypoint
     """
     files = scan_workspace()
     if not files:
@@ -112,16 +115,14 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
         
     console.print("\n[dim]ℹ Note: To ensure accurate wizardry, make sure tracks contain a single voice.[/dim]\n")
     
-    # Fast selection index for CLI testers
-    for idx, file in enumerate(files):
-        console.print(f" [[bold cyan]{idx}[/bold cyan]] - {file}")
-        
-    selection = typer.prompt("\nSelect the track number to process")
-    
-    try:
-        chosen_file = files[int(selection)]
-    except (ValueError, IndexError):
-        console.print("[bold red]Invalid selection. Halting Wizard.[/bold red]")
+    # Elegant interactive arrow key dropdown menu selection
+    chosen_file = questionary.select(
+        "Select the track to process (Use Arrow Keys, press Enter):",
+        choices=files
+    ).ask()
+
+    if not chosen_file:
+        console.print("[bold red]No file selected. Halting Wizard.[/bold red]")
         raise typer.Exit()
 
     file_path = INPUT_DIR / chosen_file
@@ -130,12 +131,10 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     with console.status("[bold text]Slicing timeline and verifying codecs...[/bold text]", spinner="bouncingBar"):
         total_duration = librosa.get_duration(path=str(file_path))
         
-        # Safe uniform slicing layout across long timelines
         if total_duration > 90:
             intervals = np.linspace(0, total_duration - 9, num=10)
             segments = []
             for start_time in intervals:
-                # Load Left Channel only ([0]) to avoid phase cancelation anomalies
                 seg, _ = librosa.load(str(file_path), sr=SAMPLE_RATE, mono=False, offset=start_time, duration=9)
                 segments.append(seg[0] if seg.ndim > 1 else seg)
             audio_data = np.concatenate(segments)
@@ -154,53 +153,50 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), transient=True) as progress:
         progress.add_task(description="Running vectorized FFT mapping (LTAS)...", total=100)
         
-        # Energy gated VAD filtering logic
-        rms = librosa.feature.rms(y=audio_data, frame_length=2048, hop_length=512)[0]
-        db_rms = librosa.amplitude_to_db(rms, ref=np.max)
-        voiced_frames = audio_data = audio_data[librosa.util.buf_to_ndarray(db_rms > -40)] # VAD Threshold Gate
+        # FIXED VAD LOGIC: Uses librosa's native split engine to cleanly isolate active speech intervals
+        # top_db=40 splits audio when it falls 40 decibels below maximum volume peak
+        intervals = librosa.effects.split(audio_data, top_db=40, frame_length=2048, hop_length=512)
         
-        if len(voiced_frames) == 0:
+        if len(intervals) == 0:
             console.print("[bold red]Error: No active human speech detected in the track frames.[/bold red]")
             raise typer.Exit()
             
-        # Complete spectrum mapping
+        # Reconstruct audio array only using non-silent fragments
+        voiced_frames = np.concatenate([audio_data[start:end] for start, end in intervals])
+            
         stft = np.abs(librosa.stft(voiced_frames, n_fft=2048, hop_length=512))
         ltas = librosa.amplitude_to_db(np.mean(stft, axis=1), ref=np.max)
         fft_freqs = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2048)
 
-    # --- STEP 4: DELTA MATCHING MATRIX ---
+    # --- STEP 4: DELTA MATCHING ---
     target = TARGET_PROFILES[profile.lower()]
     target_freqs, target_gains = zip(*target)
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
     
-    # Calculate difference and clamp bounds
     raw_delta = interp_target - ltas
-    clamped_delta = np.clip(raw_delta, -9.0, 6.0) # Absolute gain clamping guardrails
-    
-    # Apply moving average filter to ensure a smooth musical response
+    clamped_delta = np.clip(raw_delta, -9.0, 6.0)
     smoothed_delta = np.convolve(clamped_delta, np.ones(15)/15, mode='same')
 
-    # Downsample points specifically matching Audacity's coordinate expectations
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
 
-    # --- STEP 5: TWIN-EXPORT PRESENTATION ---
+    # --- STEP 5: TWIN-EXPORT ROUTING ---
     preset_title = f"Wizard_{profile.upper()}_{Path(chosen_file).stem}"
-    xml_content = build_audacity_xml(export_freqs, export_gains, preset_title)
+    xml_content = build_audacity_xml(export_freqs, export_gains)
     
-    # Export File 1: Local working backup folder
+    # Target 1: Local project backup folder
     local_out_path = OUTPUT_DIR / f"{preset_title}.xml"
     local_out_path.write_text(xml_content, encoding="utf-8")
     
-    # Export File 2: Native AppData Audacity Injector
+    # Target 2: Native Windows Audacity AppData directory
     audacity_folder = get_audacity_presets_path()
     injected_successfully = False
     if audacity_folder and audacity_folder.exists():
-        audacity_out_path = audacity_folder / f"{preset_title}.txt"  # Audacity reads custom items as .txt or .xml
+        audacity_out_path = audacity_folder / f"{preset_title}.txt"
         audacity_out_path.write_text(xml_content, encoding="utf-8")
         injected_successfully = True
 
-    # --- CLI RENDER DASHBOARD ---
+    # --- DASHBOARD VISUAL RENDERING ---
     console.print("[bold green]Success! Optimization Complete.[/bold green] 🎉")
     console.print(f"\n[bold]Output Profile Report ({profile.upper()}):[/bold]")
     for f, g in zip([100, 200, 3000, 7000], [export_gains[2], export_gains[3], export_gains[7], export_gains[9]]):
@@ -210,9 +206,9 @@ def start(profile: str = typer.Option("podcast", help="Target curve: podcast, re
 
     console.print(f"\n📁 Local Backup saved: [cyan]{local_out_path}[/cyan]")
     if injected_successfully:
-        console.print(f"⚡ [bold magenta]Direct Injection Successful![/bold magenta] Loaded straight into Audacity's user options.")
+        console.print(f"⚡ [bold magenta]Direct Injection Successful![/bold magenta] Saved straight to Audacity menu presets as '{preset_title}'.")
     else:
-        console.print(f"⚠️ [yellow]Could not find local Audacity Presets directory. Use the local XML backup instead.[/yellow]")
+        console.print(f"⚠️ [yellow]Could not link to Audacity system folder. Use the local backup instead.[/yellow]")
 
 if __name__ == "__main__":
     app()
