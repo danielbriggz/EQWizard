@@ -3,21 +3,19 @@ import io
 import re
 import sys
 import platform
-import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from tkinter import filedialog, Tk
 import numpy as np
 import soundfile as sf
 import subprocess
-import struct
 import typer
 import questionary
 from rich.console import Console, Group
 from rich.panel import Panel
-from rich.tree import Tree
 from rich.align import Align
 from rich.table import Table
-from rich import box
+
 
 # --- SILENCE DEPRECATION & AUDIOREAD WARNINGS ---
 
@@ -39,7 +37,6 @@ else:
 
 # Workspace always lives in Documents regardless of where the exe is installed
 BASE_DIR = Path.home() / "Documents" / "EQ Wizard"
-INPUT_DIR = BASE_DIR / "input"
 OUTPUT_DIR = BASE_DIR / "output"
 
 # ────────────────────────────────────────────────────────────────────────
@@ -87,7 +84,7 @@ PROFILE_DISPLAY_NAMES = {
 }
 
 def initialize_workspace():
-    for folder in [BASE_DIR, INPUT_DIR, OUTPUT_DIR]:
+    for folder in [BASE_DIR, OUTPUT_DIR]:
         folder.mkdir(parents=True, exist_ok=True)
 
 def get_audacity_presets_path() -> Path:
@@ -226,44 +223,15 @@ def compute_stft_ltas(audio: np.ndarray, n_fft: int,
 
 def scan_workspace():
     initialize_workspace()
-    valid_extensions = ('.mp3', '.m4a', '.wav', '.flac')
-    files = [f for f in os.listdir(INPUT_DIR) if f.lower().endswith(valid_extensions)]
-    
-    # Text block centered via inner alignment inside the initial display group
-    info_text = (
-        "[bold magenta]Wizard Workspace Initialized[/bold magenta] \n\n"
-        "Drop raw audio tracks into: [yellow]EQ Wizard/input/[/yellow]\n"
-        "Your Audacity XML curves will generate in: [green]EQ Wizard/output/[/green]"
+    root = Tk()
+    root.withdraw()
+    root.attributes('-topmost', True)
+    chosen = filedialog.askopenfilename(
+        title="Select audio file",
+        filetypes=[("Audio files", "*.mp3 *.m4a *.wav *.flac")]
     )
-    info_panel = Panel(
-        Align.center(info_text, vertical="middle"),
-        border_style="magenta",
-        box=box.ROUNDED,
-        width=INNER_CONTENT_WIDTH,
-        expand=False
-    )
-    
-    tree = Tree(f" [bold magenta]EQ Wizard Workspace[/bold magenta]")
-    input_branch = tree.add(f" [bold yellow]input/[/bold yellow] ({len(files)} tracks found)")
-    tree.add(" [bold green]output/[/bold green]")
-    
-    if not files:
-        input_branch.add("[bold red]Empty. Drop files here and re-run.[/bold red]")
-    else:
-        for file in files:
-            file_path = INPUT_DIR / file
-            size_mb = os.path.getsize(file_path) / (1024 * 1024)
-            input_branch.add(f" [green]{file}[/green] [dim]({size_mb:.1f} MB)[/dim]")
-        
-    initial_view = Group(
-        "",
-        Align.center(info_panel),
-        "",
-        Align.center(tree, width=INNER_CONTENT_WIDTH - 12),
-        ""
-    )
-    console.print(Align.center(Panel(initial_view, width=UI_WIDTH, border_style="dim")))
-    return files if files else None
+    root.destroy()
+    return chosen if chosen else None
 
 @app.command()
 def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional explicit target curve profile optimization bypass: podcast, restoration, brightness")):
@@ -278,26 +246,16 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         console.print(Align.center(error_msg, width=UI_WIDTH))
         raise typer.Exit(1)
 
-    files = scan_workspace()
-    if not files:
+    chosen_file = scan_workspace()
+    if not chosen_file:
         console.print(Align.center(
-            "\n[yellow] Drop audio files into the input folder, then re-run.[/yellow]\n",
+            "\n[yellow] No file selected. Halting Wizard.[/yellow]\n",
             width=UI_WIDTH
         ))
         input("  Press Enter to exit...")
         raise typer.Exit()
-    
-    console.print() 
-    chosen_file = questionary.select(
-        "Select the track to process:",
-        choices=files
-    ).ask()
 
-    if not chosen_file:
-        console.print(Align.center("[bold red]No file selected. Halting Wizard.[/bold red]", width=UI_WIDTH))
-        raise typer.Exit()
-
-    file_path = INPUT_DIR / chosen_file
+    file_path = Path(chosen_file)
     
     # --- ANCHOR SCOPE DEFAULTS ---
     is_stereo = False
@@ -467,13 +425,19 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
 
     # --- FILE SERIALIZATION SYSTEM ---
     safe_stem = re.sub(r'[^\w\-_. ]', '_', Path(chosen_file).stem)
-    preset_title = f"Wizard_{profile.upper()}_{safe_stem}"
+    preset_title = f"{safe_stem}-{profile}"
     xml_content = build_audacity_xml(export_freqs, export_gains)
-    
-    local_out_path = OUTPUT_DIR / f"{preset_title}.xml"
-    if local_out_path.resolve().parent != OUTPUT_DIR.resolve():
+
+    profile_dir = OUTPUT_DIR / profile
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    local_out_path = profile_dir / f"{preset_title}.xml"
+    if local_out_path.resolve().parent != profile_dir.resolve():
         raise ValueError(f"Unsafe output path detected: {local_out_path}")
     local_out_path.write_text(xml_content, encoding="utf-8")
+
+    txt_out_path = profile_dir / f"{preset_title}.txt"
+    txt_out_path.write_text(xml_content, encoding="utf-8")
     
     audacity_folder = get_audacity_presets_path()
     injected_successfully = False
@@ -548,7 +512,7 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
         Align.center(eq_table),
         Align.center("─" * (INNER_CONTENT_WIDTH - 4)),
         "",
-        Align.center(f"[bold green][OK][/bold green] Preset saved: [cyan]output/{local_out_path.name}[/cyan]")
+        Align.center(f"[bold green][OK][/bold green] Preset saved:[cyan]output/{profile}/{local_out_path.name}[/cyan]")
     ]
     
     if injected_successfully:
