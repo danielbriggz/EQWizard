@@ -53,6 +53,9 @@ CLAMP_MIN_GAIN = -9.0        # Hard maximum allowable EQ cut ceiling (dB)
 CLAMP_MAX_GAIN = 6.0         # Hard maximum allowable EQ boost ceiling (dB)
 SMOOTHING_WINDOW = 15        # Convolution moving average kernel size for curve interpolation
 MIN_REQUIRED_DURATION = 1.0  # Absolute floor for clip duration to prevent analytical failure
+AIR_TAPER_START     = 12000   # Hz — taper begins here
+AIR_TAPER_END       = 20000   # Hz — taper reaches floor here
+AIR_TAPER_FLOOR     = 2.0     # dB — maximum boost allowed at 20kHz
 
 # --- GEOMETRY SPECIFICATION CONFIGURATION ---
 UI_WIDTH = 80                # Restructured structural container limit
@@ -438,11 +441,29 @@ def start(profile: str = typer.Option(None, "--profile", "-p", help="Optional ex
     interp_target = np.interp(fft_freqs, target_freqs, target_gains)
     
     raw_delta = interp_target - ltas
-    clamped_delta = np.clip(raw_delta, CLAMP_MIN_GAIN, CLAMP_MAX_GAIN) 
+
+    boost_peak = np.max(raw_delta) if np.max(raw_delta) > 0 else 1.0
+    cut_peak = np.abs(np.min(raw_delta)) if np.min(raw_delta) < 0 else 1.0
+
+    scaled_delta = np.where(
+        raw_delta >= 0,
+        raw_delta * (CLAMP_MAX_GAIN / boost_peak),
+        raw_delta * (abs(CLAMP_MIN_GAIN) / cut_peak)
+    )
+    clamped_delta = np.clip(scaled_delta, CLAMP_MIN_GAIN, CLAMP_MAX_GAIN)
+
     smoothed_delta = np.convolve(clamped_delta, np.ones(SMOOTHING_WINDOW)/SMOOTHING_WINDOW, mode='same')
 
     export_freqs = [20, 50, 100, 200, 400, 800, 1500, 3000, 5000, 8000, 12000, 16000, 20000]
     export_gains = [float(np.interp(f, fft_freqs, smoothed_delta)) for f in export_freqs]
+
+# Air frequency taper — cap gain above 12kHz to prevent ceiling spikes
+    for i, f in enumerate(export_freqs):
+        if f >= AIR_TAPER_START:
+            # Linear interpolation between the gain at 12kHz and the floor at 20kHz
+            t = (f - AIR_TAPER_START) / (AIR_TAPER_END - AIR_TAPER_START)
+            taper_ceiling = export_gains[export_freqs.index(AIR_TAPER_START)] * (1 - t) + AIR_TAPER_FLOOR * t
+            export_gains[i] = min(export_gains[i], taper_ceiling)
 
     # --- FILE SERIALIZATION SYSTEM ---
     safe_stem = re.sub(r'[^\w\-_. ]', '_', Path(chosen_file).stem)
